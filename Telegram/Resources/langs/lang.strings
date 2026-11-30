@@ -10500,3 +10500,5 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_netgram_text_file_preview" = "Preview downloaded text and code files";
 
 "lng_netgram_secret_warning" = "Warn about passwords and keys in messages";
+
+"lng_netgram_plugins_x_plugin_desktop_short" = "For desktop";

@@ -1395,3 +1395,5 @@ ayu_* values are based on the upstream Russian translation.
 "lng_netgram_text_file_preview" = "Предпросмотр загруженных текстовых файлов и кода";
 
 "lng_netgram_secret_warning" = "Предупреждать о паролях и ключах в сообщениях";
+
+"lng_netgram_plugins_x_plugin_desktop_short" = "Для ПК";
