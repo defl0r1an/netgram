@@ -28,6 +28,7 @@ struct ProxyData {
 		Http,
 		Mtproto,
 		Web,
+		Naive,
 	};
 	enum class Status {
 		Valid,

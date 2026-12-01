@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/transport/details/mtproto_abstract_socket.h"
 
 #include <QtNetwork/QSslSocket>
+#include "mtproto/proxy/native/zsg_naive_api.h"
+#include <QtNetwork/QTcpSocket>
 
 #include <optional>
 
@@ -41,6 +43,10 @@ struct WssRoute {
 	// a WssDirectStepSocket for it, not a WebSocket.
 	bool direct = false;
 };
+
+// Shared with the user-triggered path diagnostics; no separate test handshake.
+[[nodiscard]] QByteArray WssUpgradeRequest(const WssRoute &route, const QString &key);
+[[nodiscard]] bool WssUpgradeAccepted(const QByteArray &header, const QString &key);
 
 // A phone's hotspot (Windows marks Android tethering as metered) reaches
 // Telegram through the mobile operator, whose blocks differ from the home
@@ -206,5 +212,96 @@ private:
 	HandshakePhase _phase = HandshakePhase::None;
 
 };
+
+class WssClientConfig {
+public:
+	explicit WssClientConfig(const WssRoute &route);
+	WssClientConfig(const WssClientConfig &other) = delete;
+	WssClientConfig &operator=(const WssClientConfig &other) = delete;
+
+	[[nodiscard]] const Zsg::Naive::WsConfig &config() const {
+		return _config;
+	}
+
+private:
+	QByteArray _domain;
+	QByteArray _sni;
+	QByteArray _path;
+	Zsg::Naive::WsConfig _config;
+
+};
+
+
+class NativeWssSocket final : public AbstractSocket {
+public:
+	NativeWssSocket(
+		not_null<RuntimeEnvironment*> runtime,
+		not_null<QThread*> thread,
+		const QNetworkProxy &proxy,
+		bool protocolForFiles,
+		WssRoute route);
+	~NativeWssSocket();
+
+	void connectToHost(const QString &address, int port) override;
+	bool isGoodStartNonce(bytes::const_span nonce) override;
+	void timedOut() override;
+	[[nodiscard]] bool takeRotation() override;
+	[[nodiscard]] bool plainDcMarker() const override;
+	bool isConnected() override;
+	bool hasBytesAvailable() override;
+	int64 read(bytes::span buffer) override;
+	void write(bytes::const_span prefix, bytes::const_span buffer) override;
+
+	int32 debugState() override;
+	QString debugPostfix() const override;
+	HandshakePhase handshakePhase() const override;
+	QString transportName() const override;
+
+private:
+	void handleError(int errorCode, const QString &text = QString());
+	void connectToRelayHost();
+	void onTcpConnected();
+	void onReadyRead();
+	void startClient();
+	void releaseClient();
+	// Moves the library's outgoing bytes to the socket and reacts to its
+	// state. False means the socket reported a failure (and may be gone).
+	[[nodiscard]] bool pumpClient();
+	void finishUpgrade();
+	[[nodiscard]] bool handleRefusedUpgrade();
+	void collectMessages();
+	[[nodiscard]] bool outputDrained() const;
+	void noteFrontFailed();
+	void sendMessage(bytes::const_span data);
+
+	QTcpSocket _socket;
+	WssRoute _route;
+	const Zsg::Naive::Api *_api = nullptr;
+	Zsg::Naive::WsHandle *_client = nullptr;
+	std::unique_ptr<WssClientConfig> _clientConfig;
+	QByteArray _readBuffer;
+	bool _upgraded = false;
+	bool _usedFallback = false;
+	bool _hostFlipped = false;
+	bool _addressMoved = false;
+	QString _currentHost;
+	bool _tcpConnected = false;
+	QString _lastError; // the last failure of this socket (code and text), for the wss_session line
+	qint64 _bytesReceived = 0;
+	qint64 _bytesSent = 0;
+	bool _tunnelProven = false;
+	bool _frontAnswered = false;
+	bool _frontProven = false;
+	bool _frontFailureNoted = false;
+	int _upgradeRetries = 0;
+	bool _forFiles = false;
+	bool _rotated = false;
+	crl::time _openedAt = 0;
+	crl::time _upgradedAt = 0;
+	crl::time _firstDataAt = 0;
+	HandshakePhase _phase = HandshakePhase::None;
+
+};
+
 
 } // namespace MTP::details

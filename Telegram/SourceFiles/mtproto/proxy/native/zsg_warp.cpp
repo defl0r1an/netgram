@@ -1,0 +1,771 @@
+/*
+This file is part of Telegram Desktop,
+the official desktop application for the Telegram messaging service.
+
+For license and copyright information please follow this link:
+https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+*/
+#include "mtproto/proxy/native/zsg_warp.h"
+
+#include "core/application.h"
+#include "core/core_settings.h"
+#include "logs.h"
+#include "settings.h"
+#include "mtproto/proxy/native/zsg_naive_api.h"
+
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QJsonArray>
+#include <QtCore/QRandomGenerator>
+#include <QtCore/QSaveFile>
+#include <QtCore/QTimer>
+#include <QtNetwork/QNetworkAccessManager>
+#include <QtNetwork/QNetworkReply>
+#include <QtNetwork/QNetworkRequest>
+
+#include <atomic>
+#include <QtNetwork/QTcpServer>
+#include <QtNetwork/QHostAddress>
+#include <QtNetwork/QTcpSocket>
+#include <QtCore/QCoreApplication>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <wincrypt.h>
+#endif
+
+namespace Zsg::Warp {
+namespace {
+
+// Every WARP line also goes to its own file next to log.txt (warp_log.txt in the working folder), so that it can be sent alone.
+void FileLine(const QString &text) {
+	static const auto path = cWorkingDir() + u"warp_log.txt"_q;
+	static auto started = false;
+	auto file = QFile(path);
+	// A new run starts a new file; a run that gets over 2 MB starts over too.
+	const auto mode = (!started || file.size() > 2 * 1024 * 1024)
+		? (QIODevice::WriteOnly | QIODevice::Truncate)
+		: (QIODevice::WriteOnly | QIODevice::Append);
+	started = true;
+	if (file.open(mode)) {
+		file.write((QDateTime::currentDateTime().toString(u"yyyy.MM.dd hh:mm:ss"_q) + u" "_q + text + u"\n"_q).toUtf8());
+	}
+}
+
+#define WLOG(msg) do { LOG(msg); FileLine(QString::fromUtf8 msg); } while (false)
+
+constexpr auto kRegisterUrl = "https://api.cloudflareclient.com/v0a2158/reg";
+constexpr auto kMasqueApiUrl = "https://api.cloudflareclient.com/v0a4471/reg";
+
+struct Account {
+	QString privateKey;
+	QString publicKey;
+	QString peerPublicKey;
+	QString endpointHost;
+	int endpointPort = 2408;
+	QString address;
+	QString reserved;
+
+	[[nodiscard]] bool valid() const {
+		return !privateKey.isEmpty()
+			&& !peerPublicKey.isEmpty()
+			&& !endpointHost.isEmpty()
+			&& !address.isEmpty();
+	}
+};
+
+// The MASQUE account: a second WARP device enrolled with an ECDSA P-256 key.
+struct MasqueAccount {
+	QString privateKey;   // base64 SEC1 DER
+	QString serverKeyPem; // the endpoint public key (pinned)
+	QString address;      // IPv4 tunnel address
+
+	[[nodiscard]] bool valid() const {
+		return !privateKey.isEmpty()
+			&& !serverKeyPem.isEmpty()
+			&& !address.isEmpty();
+	}
+};
+
+struct State {
+	bool enabled = false;
+	Account account;
+	MasqueAccount masque;
+	bool preferMasque = false;  // the last tunnel that worked was MASQUE: try it first
+	QStringList lastEdges;      // the last WireGuard edges that carried traffic ("ip:port"): the scanner probes them first
+	bool enrolling = false;
+	qint64 lastEnrollTry = 0;
+	bool enrollViaTunnelTried = false;
+	Naive::WarpHandle *handle = nullptr;
+	std::unique_ptr<QNetworkAccessManager> network;
+	std::unique_ptr<QTimer> timer;
+	bool registering = false;
+	int lastState = -1;
+	int polls = 0;
+	int registrations = 0; // accounts created since the last UP
+	qint64 startedAt = 0;
+	quint16 port = 0;
+};
+
+State &Data() {
+	static auto result = State();
+	return result;
+}
+
+// Read by the MTProto threads, written on the main thread.
+std::atomic<int> g_port{0};
+std::atomic<bool> g_enabled{false};
+std::atomic<int> g_blockedPort{0};
+// A listener owned by this process that closes every connection. It never forwards,
+// and reserves the port so no unrelated local service can act as our fallback.
+void PrepareBlockedRoute() {
+ if (g_blockedPort.load()) return;
+ auto listener = new QTcpServer(QCoreApplication::instance());
+ if (!listener->listen(QHostAddress::LocalHost, 0)) { delete listener; return; }
+ g_blockedPort = listener->serverPort();
+ QObject::connect(listener, &QTcpServer::newConnection, listener, [=] {
+  while (listener->hasPendingConnections()) {
+   auto socket = listener->nextPendingConnection(); socket->abort(); socket->deleteLater();
+  }
+ });
+}
+QByteArray ProtectState(const QByteArray &plain) {
+#ifdef Q_OS_WIN
+ DATA_BLOB input{ DWORD(plain.size()), reinterpret_cast<BYTE*>(const_cast<char*>(plain.constData())) };
+ DATA_BLOB output{};
+ if (!CryptProtectData(&input, L"netgram WARP", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)) return {};
+ auto result = QByteArray(reinterpret_cast<const char*>(output.pbData), int(output.cbData));
+ SecureZeroMemory(output.pbData, output.cbData); LocalFree(output.pbData); return result;
+#else
+ return {}; // No plaintext credential file on unsupported platforms.
+#endif
+}
+QByteArray UnprotectState(const QByteArray &encrypted) {
+#ifdef Q_OS_WIN
+ DATA_BLOB input{ DWORD(encrypted.size()), reinterpret_cast<BYTE*>(const_cast<char*>(encrypted.constData())) };
+ DATA_BLOB output{};
+ if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &output)) return {};
+ auto result = QByteArray(reinterpret_cast<const char*>(output.pbData), int(output.cbData));
+ SecureZeroMemory(output.pbData, output.cbData); LocalFree(output.pbData); return result;
+#else
+ return {};
+#endif
+}
+
+
+[[nodiscard]] QString FilePath() {
+	return cWorkingDir() + u"tdata/netgram-network/warp.dat"_q;
+}
+
+void Save() {
+	const auto &data = Data();
+	QDir().mkpath(cWorkingDir() + u"tdata/netgram-network"_q);
+	auto account = QJsonObject();
+	account.insert(u"private_key"_q, data.account.privateKey);
+	account.insert(u"public_key"_q, data.account.publicKey);
+	account.insert(u"peer_public_key"_q, data.account.peerPublicKey);
+	account.insert(u"endpoint_host"_q, data.account.endpointHost);
+	account.insert(u"endpoint_port"_q, data.account.endpointPort);
+	account.insert(u"address"_q, data.account.address);
+	account.insert(u"reserved"_q, data.account.reserved);
+	auto masque = QJsonObject();
+	masque.insert(u"private_key"_q, data.masque.privateKey);
+	masque.insert(u"server_key_pem"_q, data.masque.serverKeyPem);
+	masque.insert(u"address"_q, data.masque.address);
+	auto root = QJsonObject();
+	root.insert(u"enabled"_q, data.enabled);
+	root.insert(u"prefer_masque"_q, data.preferMasque);
+	root.insert(u"last_edges"_q, QJsonArray::fromStringList(data.lastEdges));
+	root.insert(u"account"_q, account);
+	root.insert(u"masque"_q, masque);
+	auto file = QSaveFile(FilePath());
+	if (file.open(QIODevice::WriteOnly)) {
+		const auto protectedState = ProtectState(QJsonDocument(root).toJson(QJsonDocument::Compact));
+		if (protectedState.isEmpty()) { file.cancelWriting(); return; }
+		file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+		file.write(protectedState);
+		file.commit();
+	}
+}
+
+void Load() {
+	auto &data = Data();
+	auto file = QFile(FilePath());
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	const auto root = QJsonDocument::fromJson(UnprotectState(file.readAll())).object();
+	data.enabled = root.value(u"enabled"_q).toBool();
+	const auto account = root.value(u"account"_q).toObject();
+	data.account.privateKey = account.value(u"private_key"_q).toString();
+	data.account.publicKey = account.value(u"public_key"_q).toString();
+	data.account.peerPublicKey = account.value(u"peer_public_key"_q).toString();
+	data.account.endpointHost = account.value(u"endpoint_host"_q).toString();
+	data.account.endpointPort = account.value(u"endpoint_port"_q).toInt(2408);
+	data.account.address = account.value(u"address"_q).toString();
+	data.account.reserved = account.value(u"reserved"_q).toString();
+	const auto masque = root.value(u"masque"_q).toObject();
+	data.masque.privateKey = masque.value(u"private_key"_q).toString();
+	data.masque.serverKeyPem = masque.value(u"server_key_pem"_q).toString();
+	data.masque.address = masque.value(u"address"_q).toString();
+	data.preferMasque = root.value(u"prefer_masque"_q).toBool();
+	data.lastEdges.clear();
+	for (const auto &edge : root.value(u"last_edges"_q).toArray()) {
+		data.lastEdges.push_back(edge.toString());
+	}
+}
+
+[[nodiscard]] QString ScanStatusLine() {
+	const auto &data = Data();
+	const auto api = Naive::LoadApi();
+	if (!data.handle || !api || !api->warpScanStatus) {
+		return QString();
+	}
+	char text[512] = {};
+	api->warpScanStatus(data.handle, text, sizeof(text));
+	return QString::fromLatin1(text);
+}
+
+// The WireGuard edge that carried traffic is kept (the last three), so that the next start on any network probes it first.
+void RememberEdge() {
+	auto &data = Data();
+	const auto api = Naive::LoadApi();
+	if (!data.handle || !api || !api->warpEndpoint) {
+		return;
+	}
+	char text[64] = {};
+	api->warpEndpoint(data.handle, text, sizeof(text));
+	const auto edge = QString::fromLatin1(text);
+	if (edge.isEmpty() || edge.startsWith(u"0."_q) || (!data.lastEdges.isEmpty() && data.lastEdges.front() == edge)) {
+		return;
+	}
+	data.lastEdges.removeAll(edge);
+	data.lastEdges.prepend(edge);
+	while (data.lastEdges.size() > 3) {
+		data.lastEdges.removeLast();
+	}
+	Save();
+	WLOG(("WARP: edge remembered: %1").arg(data.lastEdges.join(u","_q)));
+}
+
+void StopEngine() {
+	auto &data = Data();
+	g_port = 0;
+	data.port = 0;
+	if (data.handle) {
+		if (const auto api = Naive::LoadApi(); api && api->warpStop) {
+			api->warpStop(data.handle);
+		}
+		data.handle = nullptr;
+	}
+	data.lastState = -1;
+	data.enrollViaTunnelTried = false;
+	if (data.timer) {
+		data.timer->stop();
+	}
+}
+
+void StartEngine();
+
+// The MASQUE account: a throwaway device (like the WireGuard one) that is then enrolled with an ECDSA key
+// (PATCH with the device token). Done once; the account is kept in tdata/netgram-network/warp.dat.
+void EnrollMasque() {
+	auto &data = Data();
+	if (data.enrolling || data.masque.valid()) {
+		return;
+	}
+	const auto api = Naive::LoadApi();
+	if (!api || !api->warpMasqueKeypair || !api->warpKeypair) {
+		return;
+	}
+	char masquePriv[512] = {};
+	char masquePub[512] = {};
+	char wgPriv[64] = {};
+	char wgPub[64] = {};
+	if (!api->warpMasqueKeypair(masquePriv, masquePub, sizeof(masquePriv))
+		|| !api->warpKeypair(wgPriv, wgPub, sizeof(wgPriv))) {
+		WLOG(("WARP: could not generate the MASQUE key."));
+		return;
+	}
+	data.enrolling = true;
+	data.lastEnrollTry = QDateTime::currentMSecsSinceEpoch();
+	if (!data.network) {
+		data.network = std::make_unique<QNetworkAccessManager>();
+	}
+	// Directly while the tunnel is not up; through the tunnel once it is (the provider drops this API by name on some
+	// networks, a tunnel that is up reaches it from inside Cloudflare).
+	if (const auto entry = (g_port.load() ? Zsg::Warp::EntryProxy() : std::nullopt)) {
+		auto proxy = *entry;
+		proxy.setCapabilities(QNetworkProxy::HostNameLookupCapability
+			| QNetworkProxy::TunnelingCapability);
+		data.network->setProxy(proxy);
+	} else {
+		data.network->setProxy(QNetworkProxy::NoProxy);
+	}
+	const auto url = QString::fromLatin1(kMasqueApiUrl);
+	const auto prepare = [&](const QUrl &where) {
+		auto request = QNetworkRequest(where);
+		request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_q);
+		request.setHeader(QNetworkRequest::UserAgentHeader, u"WARP for Android"_q);
+		request.setRawHeader("CF-Client-Version", "a-6.35-4471");
+		request.setTransferTimeout(20000);
+		return request;
+	};
+	auto body = QJsonObject();
+	body.insert(u"key"_q, QString::fromLatin1(wgPub));
+	body.insert(u"install_id"_q, QString());
+	body.insert(u"fcm_token"_q, QString());
+	body.insert(u"tos"_q, QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+	body.insert(u"model"_q, u"PC"_q);
+	body.insert(u"serial_number"_q, QString::number(QRandomGenerator::global()->generate64(), 16));
+	body.insert(u"os_version"_q, QString());
+	body.insert(u"key_type"_q, u"curve25519"_q);
+	body.insert(u"tunnel_type"_q, u"wireguard"_q);
+	body.insert(u"locale"_q, u"en-US"_q);
+	const auto first = data.network->post(
+		prepare(QUrl(url)),
+		QJsonDocument(body).toJson(QJsonDocument::Compact));
+	const auto privateKey = QString::fromLatin1(masquePriv);
+	const auto publicKey = QString::fromLatin1(masquePub);
+	QObject::connect(first, &QNetworkReply::finished, [=] {
+		auto &data = Data();
+		if (!data.enabled) { first->deleteLater(); data.enrolling = false; return; }
+		const auto ok = (first->error() == QNetworkReply::NoError);
+		const auto bytes = first->readAll();
+		first->deleteLater();
+		const auto device = QJsonDocument::fromJson(bytes).object();
+		const auto id = device.value(u"id"_q).toString();
+		const auto token = device.value(u"token"_q).toString();
+		if (!ok || id.isEmpty() || token.isEmpty()) {
+			data.enrolling = false;
+			WLOG(("WARP: MASQUE device registration failed (%1).").arg(first->errorString()));
+			return;
+		}
+		auto patch = QJsonObject();
+		patch.insert(u"key"_q, publicKey);
+		patch.insert(u"key_type"_q, u"secp256r1"_q);
+		patch.insert(u"tunnel_type"_q, u"masque"_q);
+		patch.insert(u"name"_q, u"PC"_q);
+		auto request = QNetworkRequest(QUrl(QString::fromLatin1(kMasqueApiUrl) + '/' + id));
+		request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_q);
+		request.setHeader(QNetworkRequest::UserAgentHeader, u"WARP for Android"_q);
+		request.setRawHeader("CF-Client-Version", "a-6.35-4471");
+		request.setRawHeader("Authorization", ("Bearer " + token).toUtf8());
+		request.setTransferTimeout(20000);
+		const auto second = data.network->sendCustomRequest(
+			request,
+			"PATCH",
+			QJsonDocument(patch).toJson(QJsonDocument::Compact));
+		QObject::connect(second, &QNetworkReply::finished, [=] {
+			auto &data = Data();
+			data.enrolling = false;
+			const auto ok = (second->error() == QNetworkReply::NoError);
+			const auto bytes = second->readAll();
+			second->deleteLater();
+			if (!ok) {
+				WLOG(("WARP: MASQUE enrollment failed (%1).").arg(second->errorString()));
+				return;
+			}
+			const auto config = QJsonDocument::fromJson(bytes).object()
+				.value(u"config"_q).toObject();
+			const auto peers = config.value(u"peers"_q).toArray();
+			const auto key = peers.isEmpty()
+				? QString()
+				: peers[0].toObject().value(u"public_key"_q).toString();
+			const auto address = config.value(u"interface"_q).toObject()
+				.value(u"addresses"_q).toObject().value(u"v4"_q).toString();
+			if (key.isEmpty() || address.isEmpty()) {
+				WLOG(("WARP: MASQUE enrollment answer is incomplete."));
+				return;
+			}
+			data.masque.privateKey = privateKey;
+			data.masque.serverKeyPem = key;
+			data.masque.address = address;
+			Save();
+			WLOG(("WARP: MASQUE account enrolled."));
+			// A tunnel that is still not up (WireGuard silent) restarts with the new fallback.
+			if (data.enabled && data.handle && data.lastState != Naive::WarpUp) {
+				StopEngine();
+				StartEngine();
+			} else if (data.enabled && !data.handle) {
+				StartEngine();
+			}
+		});
+	});
+}
+
+void Register() {
+	auto &data = Data();
+	if (data.registering) {
+		return;
+	}
+	const auto api = Naive::LoadApi();
+	if (!api || !api->warpKeypair) {
+		WLOG(("WARP: the zsgnaive library has no WARP support."));
+		return;
+	}
+	char priv[64] = {};
+	char pub[64] = {};
+	if (!api->warpKeypair(priv, pub, sizeof(priv))) {
+		WLOG(("WARP: could not generate a key pair."));
+		return;
+	}
+	data.registering = true;
+	++data.registrations;
+	if (!data.network) {
+		data.network = std::make_unique<QNetworkAccessManager>();
+		// Registration goes out directly: the entry hop does not exist yet.
+		data.network->setProxy(QNetworkProxy::NoProxy);
+	}
+	auto request = QNetworkRequest(QUrl(QString::fromLatin1(kRegisterUrl)));
+	request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/json"_q);
+	request.setHeader(QNetworkRequest::UserAgentHeader, u"okhttp/3.12.1"_q);
+	request.setRawHeader("CF-Client-Version", "a-6.3-2158");
+	request.setTransferTimeout(20000);
+	auto body = QJsonObject();
+	body.insert(u"key"_q, QString::fromLatin1(pub));
+	body.insert(u"install_id"_q, QString());
+	body.insert(u"fcm_token"_q, QString());
+	body.insert(u"tos"_q, QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+	body.insert(u"model"_q, u"PC"_q);
+	body.insert(u"type"_q, u"Android"_q);
+	body.insert(u"locale"_q, u"en_US"_q);
+	const auto reply = data.network->post(
+		request,
+		QJsonDocument(body).toJson(QJsonDocument::Compact));
+	const auto privateKey = QString::fromLatin1(priv);
+	const auto publicKey = QString::fromLatin1(pub);
+	QObject::connect(reply, &QNetworkReply::finished, [=] {
+		auto &data = Data();
+		data.registering = false;
+		const auto ok = (reply->error() == QNetworkReply::NoError);
+		const auto bytes = reply->readAll();
+		WLOG(("WARP: registration %1 (%2 bytes).").arg(ok ? u"answered"_q : reply->errorString()).arg(bytes.size()));
+		reply->deleteLater();
+		if (!ok) {
+			return;
+		}
+		const auto root = QJsonDocument::fromJson(bytes).object();
+		WLOG(("WARP: registration warp_enabled=%1.").arg(root.value(u"warp_enabled"_q).toVariant().toString()));
+		const auto config = root.value(u"config"_q).toObject();
+		const auto peers = config.value(u"peers"_q).toArray();
+		if (peers.isEmpty()) {
+			WLOG(("WARP: registration answer has no peers."));
+			return;
+		}
+		const auto peer = peers[0].toObject();
+		const auto endpoint = peer.value(u"endpoint"_q).toObject();
+		const auto v4 = endpoint.value(u"v4"_q).toString(); // 162.159.192.4:0
+		auto host = v4.section(':', 0, 0);
+		if (host.isEmpty()) {
+			host = endpoint.value(u"host"_q).toString().section(':', 0, 0);
+		}
+		auto port = 2408;
+		const auto ports = endpoint.value(u"ports"_q).toArray();
+		if (!ports.isEmpty()) {
+			port = ports[0].toInt(2408);
+		}
+		auto account = Account();
+		account.privateKey = privateKey;
+		account.publicKey = publicKey;
+		account.peerPublicKey = peer.value(u"public_key"_q).toString();
+		account.endpointHost = host;
+		account.endpointPort = port;
+		account.address = config.value(u"interface"_q).toObject()
+			.value(u"addresses"_q).toObject().value(u"v4"_q).toString();
+		account.reserved = config.value(u"client_id"_q).toString();
+		if (!account.valid()) {
+			WLOG(("WARP: registration answer is incomplete."));
+			return;
+		}
+		data.account = account;
+		Save();
+		WLOG(("WARP: account registered (endpoint %1:%2).").arg(host).arg(port));
+		EnrollMasque();
+		if (data.enabled) {
+			StartEngine();
+		}
+	});
+}
+
+void Poll() {
+	auto &data = Data();
+	const auto api = Naive::LoadApi();
+	if (!data.handle || !api || !api->warpState) {
+		return;
+	}
+	const auto state = api->warpState(data.handle);
+	++data.polls;
+	if (api->warpStats && (data.polls % 10) == 0) {
+		const auto &proxy = Core::App().settings().proxy();
+		const auto mode = proxy.isEnabled()
+			? QString::number(int(proxy.selected().type))
+			: u"off"_q;
+		char stats[768] = {};
+		api->warpStats(data.handle, stats, sizeof(stats));
+		FileLine(u"WARP: stats (state %1, SOCKS port %2, proxy type %3): %4"_q.arg(state).arg(data.port).arg(mode).arg(QString::fromLatin1(stats)));
+	}
+	// While the tunnel is not up, put its counters in the log every ~10 s
+	// (handshakes sent, what came back), so a failed start can be told apart.
+	if (state != Naive::WarpUp && api->warpStats && (data.polls % 20) == 0) {
+		char stats[768] = {};
+		api->warpStats(data.handle, stats, sizeof(stats));
+		WLOG(("WARP: state %1, %2").arg(state).arg(QString::fromLatin1(stats)));
+	}
+	if (state != Naive::WarpUp && (data.polls % 10) == 0) {
+		const auto scan = ScanStatusLine();
+		if (!scan.isEmpty() && !scan.startsWith(u"state=idle"_q)) {
+			WLOG(("WARP: scan %1").arg(scan));
+		}
+	}
+	const auto scanning = (state != Naive::WarpUp)
+		&& ScanStatusLine().contains(u"state=running"_q);
+	if (scanning) {
+		// The scanner is still looking for an edge that answers: a new account would not help, keep counting from now.
+		data.startedAt = QDateTime::currentMSecsSinceEpoch();
+	}
+	if (state == Naive::WarpUp) {
+		data.registrations = 0;
+		// A tunnel that was up and then dropped is not an account without an answer: count the 60 s from now.
+		data.startedAt = QDateTime::currentMSecsSinceEpoch();
+		if (!data.masque.valid() && !data.enrolling && g_port.load() != 0) {
+			// The tunnel is up: the API is reachable through it. Once at once, then every 5 minutes.
+			const auto now = QDateTime::currentMSecsSinceEpoch();
+			if (!data.enrollViaTunnelTried || now - data.lastEnrollTry > 300000) {
+				data.enrollViaTunnelTried = true;
+				EnrollMasque();
+			}
+		}
+		if (api->warpTransport) {
+			// Remember which transport works on this network: MASQUE first next time when WireGuard never did.
+			const auto masque = (api->warpTransport(data.handle) == 2);
+			if (masque != data.preferMasque) {
+				data.preferMasque = masque;
+				Save();
+			}
+			if (!masque) {
+				RememberEdge();
+			}
+		}
+	} else if (state != Naive::WarpUp
+		&& data.startedAt
+		&& (QDateTime::currentMSecsSinceEpoch() - data.startedAt) > 60000
+		&& data.registrations < 4) {
+		// A fresh account sometimes never gets an answer from the WARP edge
+		// (seen: ~1 in 5); a new one usually does. Accounts are throwaway.
+		WLOG(("WARP: no answer from any edge in 60 s, registering new accounts."));
+		StopEngine();
+		data.account = Account();
+		data.masque = MasqueAccount();
+		Register();
+		return;
+	}
+	if (state == data.lastState) {
+		return;
+	}
+	if (api->warpStats) {
+		char stats[768] = {};
+		api->warpStats(data.handle, stats, sizeof(stats));
+		WLOG(("WARP: state change to %1, %2").arg(state).arg(QString::fromLatin1(stats)));
+	}
+	data.lastState = state;
+	WLOG(("WARP: tunnel state %1.").arg(state));
+	// Connections made before the tunnel was up went out directly: restart
+	// them so that they use the entry hop (or leave it when it died).
+	g_port = (state == Naive::WarpUp) ? int(data.port) : 0;
+	Core::App().restartProxyConnections();
+}
+
+void StartEngine() {
+	auto &data = Data();
+	if (data.handle || !data.enabled) {
+		return;
+	}
+	const auto api = Naive::LoadApi();
+	if (!api || !api->warpStart) {
+		WLOG(("WARP: the zsgnaive library has no WARP support."));
+		return;
+	}
+	if (!data.masque.valid()) {
+		EnrollMasque();
+	}
+	if (!data.account.valid() && !data.masque.valid()) {
+		Register();
+		return;
+	}
+	const auto privateKey = data.account.privateKey.toUtf8();
+	const auto peerKey = data.account.peerPublicKey.toUtf8();
+	const auto reserved = data.account.reserved.toUtf8();
+	const auto address = data.account.address.toUtf8();
+	const auto host = data.account.endpointHost.toUtf8();
+	auto config = Naive::WarpConfigC();
+	config.private_key = privateKey.constData();
+	config.peer_public_key = peerKey.constData();
+	config.reserved = reserved.isEmpty() ? nullptr : reserved.constData();
+	config.address = address.constData();
+	config.endpoint_host = host.constData();
+	config.endpoint_port = uint16_t(data.account.endpointPort);
+	config.junk_count = 3;
+	// The endpoint scanner: after 3 s without an answer, with the edges that worked before probed first.
+	const auto scanFirst = data.lastEdges.join(u","_q).toUtf8();
+	config.scan = 1;
+	config.scan_delay_ms = 3000;
+	config.scan_first = scanFirst.isEmpty() ? nullptr : scanFirst.constData();
+	config.scan_exclude = nullptr;
+	auto port = uint16_t(0);
+	char error[256] = {};
+	const auto masqueKey = data.masque.privateKey.toUtf8();
+	const auto masquePem = data.masque.serverKeyPem.toUtf8();
+	const auto masqueAddress = data.masque.address.toUtf8();
+	auto masque = Naive::WarpMasqueConfigC();
+	masque.private_key = masqueKey.constData();
+	masque.server_key_pem = masquePem.constData();
+	masque.address = masqueAddress.constData();
+	masque.edges = nullptr;
+	masque.first = data.preferMasque ? 1 : 0;
+	if (api->warpStart2 && data.masque.valid()) {
+		data.handle = api->warpStart2(
+			data.account.valid() ? &config : nullptr,
+			&masque,
+			&port,
+			error,
+			sizeof(error));
+	} else if (data.account.valid()) {
+		data.handle = api->warpStart(&config, &port, error, sizeof(error));
+	}
+	if (!data.handle) {
+		WLOG(("WARP: start failed: %1").arg(QString::fromLatin1(error)));
+		return;
+	}
+	WLOG(("WARP: tunnel starting, local SOCKS5 port %1.").arg(port));
+	if (!data.timer) {
+		data.timer = std::make_unique<QTimer>();
+		data.timer->setInterval(500);
+		QObject::connect(data.timer.get(), &QTimer::timeout, [] { Poll(); });
+	}
+	data.port = port;
+	data.startedAt = QDateTime::currentMSecsSinceEpoch();
+	data.timer->start();
+}
+
+} // namespace
+
+void Init() {
+	PrepareBlockedRoute();
+	Load();
+	g_enabled = Data().enabled;
+	QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, [] {
+		g_enabled = true; StopEngine(); auto &data = Data(); data.network.reset();
+	});
+	if (Data().enabled) {
+		StartEngine();
+	}
+}
+
+bool Enabled() {
+	return Data().enabled;
+}
+
+void SetEnabled(bool enabled) {
+#ifndef NETGRAM_NATIVE_TRANSPORT
+	if (enabled) return;
+#endif
+	auto &data = Data();
+	if (data.enabled == enabled) {
+		return;
+	}
+	data.enabled = enabled;
+	g_enabled = enabled;
+	if (enabled) PrepareBlockedRoute();
+	Save();
+	if (enabled) {
+		Core::App().restartProxyConnections();
+		StartEngine();
+	} else {
+		StopEngine();
+		if (data.network) { data.network.reset(); data.registering = false; data.enrolling = false; }
+		Core::App().restartProxyConnections();
+	}
+}
+
+QString StatusText() {
+	const auto &data = Data();
+	if (!data.enabled) {
+		return u"Off."_q;
+	}
+	const auto api = Naive::LoadApi();
+	if (!data.handle || !api || !api->warpState) {
+		return (data.registering || data.enrolling)
+			? u"Registering a WARP account…"_q
+			: u"Starting…"_q;
+	}
+	switch (api->warpState(data.handle)) {
+	case Naive::WarpUp:
+		return (api->warpTransport && api->warpTransport(data.handle) == 2)
+			? u"Up through MASQUE (TCP 443)."_q
+			: u"Up through WireGuard."_q;
+	case Naive::WarpFailed:
+		return u"No answer from Cloudflare: connections remain blocked until WARP recovers."_q;
+	default:
+		return data.masque.valid()
+			? u"Connecting (WireGuard, then MASQUE over TCP 443)…"_q
+			: u"Connecting…"_q;
+	}
+}
+
+bool ScanNow() {
+	const auto &data = Data();
+	const auto api = Naive::LoadApi();
+	if (!data.enabled || !data.handle || !api || !api->warpScanNow) {
+		return false;
+	}
+	const auto started = api->warpScanNow(data.handle) != 0;
+	WLOG(("WARP: scan requested: %1").arg(started ? u"yes"_q : u"no"_q));
+	return started;
+}
+
+QString ScanText() {
+	if (!Data().enabled) {
+		return u"Turn WARP on to scan."_q;
+	}
+	const auto line = ScanStatusLine();
+	auto number = [&](const QString &key) {
+		const auto at = line.indexOf(key + u"="_q);
+		return (at < 0) ? 0 : line.mid(at + key.size() + 1).toInt();
+	};
+	if (line.isEmpty() || line.startsWith(u"state=idle"_q)) {
+		return u"Scanner idle: it starts by itself when WireGuard gets no answer."_q;
+	}
+	const auto tried = number(u"tried"_q);
+	const auto at = line.indexOf(u"tried="_q);
+	const auto slash = (at < 0) ? -1 : line.indexOf(u'/', at);
+	const auto total = (slash < 0) ? 0 : line.mid(slash + 1).toInt();
+	const auto verified = number(u"verified"_q);
+	if (line.contains(u"state=running"_q)) {
+		return u"Scanning… %1 of %2 checked, %3 working."_q.arg(tried).arg(total).arg(verified);
+	}
+	return verified
+		? u"Scan done: %1 working endpoint(s) found."_q.arg(verified)
+		: u"Scan done: no working endpoint found."_q;
+}
+
+QNetworkProxy BlockedProxy() {
+ return QNetworkProxy(QNetworkProxy::Socks5Proxy, u"127.0.0.1"_q, quint16(g_blockedPort.load()));
+}
+
+std::optional<QNetworkProxy> EntryProxy() {
+	const auto port = g_port.load();
+	if (!g_enabled.load()) return std::nullopt;
+	const auto selectedPort = port ? port : g_blockedPort.load();
+	// Port zero is deliberately unusable if binding the reserved listener failed.
+	// Qt SOCKS5 must fail, never downgrade to NoProxy.
+
+	return QNetworkProxy(
+		QNetworkProxy::Socks5Proxy,
+		u"127.0.0.1"_q,
+		quint16(selectedPort));
+}
+
+} // namespace Zsg::Warp

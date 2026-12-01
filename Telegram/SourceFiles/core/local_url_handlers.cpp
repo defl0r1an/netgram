@@ -439,6 +439,23 @@ bool ApplySocksProxy(
 	return true;
 }
 
+bool ApplyNaiveProxy(
+		Window::SessionController *controller,
+		const Match &match,
+		const QVariant &context) {
+	auto params = url_parse_params(
+		match->captured(1),
+		qthelp::UrlParamNameTransform::ToLower);
+	ProxiesBoxController::ShowApplyConfirmation(
+		controller,
+		MTP::ProxyData::Type::Naive,
+		params);
+	if (controller) {
+		controller->window().activate();
+	}
+	return true;
+}
+
 bool ApplyMtprotoProxy(
 		Window::SessionController *controller,
 		const Match &match,
@@ -1935,6 +1952,10 @@ const std::vector<LocalUrlHandler> &LocalUrlHandlers() {
 		{
 			u"^socks/?\\?(.+)(#|$)"_q,
 			ApplySocksProxy
+		},
+		{
+			u"^naive/?\\?(.+)(#|$)"_q,
+			ApplyNaiveProxy
 		},
 		{
 			u"^proxy/?\\?(.+)(#|$)"_q,

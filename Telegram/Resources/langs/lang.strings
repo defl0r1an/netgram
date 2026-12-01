@@ -10502,3 +10502,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_netgram_secret_warning" = "Warn about passwords and keys in messages";
 
 "lng_netgram_plugins_x_plugin_desktop_short" = "For desktop";
+
+// Connection path diagnostics.
+"lng_netgram_path_about" = "Check DNS, TCP and the selected FakeTLS/WSS path. This makes test connections to that server. A full list check runs servers one at a time with 10–20 second pauses. Reports hide host names by default and do not contain proxy credentials. System proxies require a custom proxy selection.";
+"lng_netgram_path_names" = "Include real host names in the report";
+"lng_netgram_path_all" = "Check all saved proxies (one at a time, may take minutes)";
+"lng_netgram_path_start" = "Check connection";
+"lng_netgram_path_running" = "Checking connection…";
+"lng_netgram_path_failed" = "No supported route selected, or the report could not be saved.";
+"lng_netgram_path_saved" = "Check finished or stopped. Report:";
+"lng_netgram_path_stop" = "Stop the check";
+"lng_netgram_path_folder" = "Open diagnostic reports";
+"lng_netgram_warp_enable" = "Use WARP (experimental)";
+"lng_netgram_warp_about" = "Optional WARP entry for MTProto, FakeTLS, WSS and Naive. Enabling registers a device with Cloudflare; registration and tunnel establishment contact Cloudflare directly. Application connections are blocked while the tunnel is down. SOCKS/HTTP/Web proxy chains and diagnostic probes are unavailable while WARP is on. This is not a system VPN.";

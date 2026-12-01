@@ -9,6 +9,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "mtproto/proxy/mtproxy/tls_socket.h"
 #include "mtproto/proxy/wss/socket.h"
+#include "mtproto/proxy/native/zsg_naive_socket.h"
+#include "mtproto/proxy/native/zsg_warp.h"
 #include "mtproto/details/mtproto_web_proxy_socket.h"
 #include "mtproto/transport/details/mtproto_tcp_socket.h"
 
@@ -26,12 +28,18 @@ std::unique_ptr<AbstractSocket> CreateProxyAwareSocket(
 		MtProxyAttemptPlan mtproxyPlan,
 		crl::time mtproxyAttemptStartedAt,
 		bool wssFront) {
-	if (proxy.type == ProxyData::Type::Web) {
+	if (proxy.type == ProxyData::Type::Web && Zsg::Warp::EntryProxy()) {
+  return std::make_unique<TcpSocket>(runtime, thread, Zsg::Warp::BlockedProxy(), protocolForFiles);
+ }
+ if (proxy.type == ProxyData::Type::Web) {
 		return std::make_unique<WebProxySocket>(
 			runtime,
 			thread,
 			proxy,
 			mtproxyAttempt.use);
+	}
+	if (proxy.type == ProxyData::Type::Naive) {
+		return std::make_unique<Zsg::Naive::NaiveSocket>(runtime, thread, proxy);
 	}
 	const auto networkProxy = ToNetworkProxy(proxy);
 	if (stealth.transport == ProxyTransport::Wss) {
@@ -50,7 +58,11 @@ std::unique_ptr<AbstractSocket> CreateProxyAwareSocket(
 				protocolForFiles,
 				std::move(*route));
 		} else if (route) {
+#ifdef NETGRAM_NATIVE_TRANSPORT
+			return std::make_unique<NativeWssSocket>(
+#else
 			return std::make_unique<WssSocket>(
+#endif
 				runtime,
 				thread,
 				networkProxy,

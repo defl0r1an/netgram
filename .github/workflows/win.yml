@@ -432,6 +432,14 @@ jobs:
             echo "::error title=Build errors $n::$msg"
           done
 
+      - name: Проверка отчёта диагностики.
+        run: |
+          cd %TBUILD%\%REPO_NAME%
+          cmake --build out --config Release --target netgram_path_core_tests
+          if errorlevel 1 exit /b 1
+          out\Release\netgram_path_core_tests.exe
+          if errorlevel 1 exit /b 1
+
       - name: Move artifact.
         run: |
           set OUT=%TBUILD%\%REPO_NAME%\out\Release

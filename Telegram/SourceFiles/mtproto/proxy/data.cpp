@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "mtproto/proxy/data.h"
+#include "mtproto/proxy/native/zsg_warp.h"
 
 #include "base/qthelp_url.h"
 #include "base/qt/qt_string_view.h"
@@ -572,10 +573,17 @@ ProxyData ToDirectIpProxy(const ProxyData &proxy, int ipIndex) {
 }
 
 QNetworkProxy ToNetworkProxy(const ProxyData &proxy) {
+	if (const auto warp = Zsg::Warp::EntryProxy()) {
+  if (proxy.type == ProxyData::Type::Socks5 || proxy.type == ProxyData::Type::Http || proxy.type == ProxyData::Type::Web) {
+   return Zsg::Warp::BlockedProxy(); // No silently discarded user proxy, no unsupported direct chain.
+  }
+  return *warp;
+ }
 	if (proxy.type == ProxyData::Type::None) {
 		return QNetworkProxy::DefaultProxy;
 	} else if (proxy.type == ProxyData::Type::Mtproto
-		|| proxy.type == ProxyData::Type::Web) {
+		|| proxy.type == ProxyData::Type::Web
+		|| proxy.type == ProxyData::Type::Naive) {
 		return QNetworkProxy::NoProxy;
 	}
 	return QNetworkProxy(

@@ -26,6 +26,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/proxy/mtproxy/endpoint_identity.h"
 #include "mtproto/proxy/check.h"
 #include "mtproto/proxy/diagnostics.h"
+#include "mtproto/proxy/pathtest/pathtest_runner.h"
+#include "mtproto/proxy/native/zsg_warp.h"
+#include <QtCore/QTimer>
+#include <QtCore/QDir>
+#include <QtGui/QDesktopServices>
 #include "mtproto/proxy/proxy_services.h"
 #include "mtproto/proxy/transport_policy.h"
 #include "mtproto/runtime/runtime_environment.h"
@@ -97,7 +102,7 @@ struct TopButtonMenuState {
 [[nodiscard]] std::vector<QString> ExtractLinkCandidates(const QString &input) {
 	auto urls = std::vector<QString>();
 	static const auto urlRegex = QRegularExpression(
-		R"((?:https?:\/\/[^\s]+|tg:\/\/[^\s]+|(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)\/[^\s]+))",
+		R"((?:naive\+https:\/\/[^\s]+|https?:\/\/[^\s]+|tg:\/\/[^\s]+|(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)\/[^\s]+))",
 		QRegularExpression::CaseInsensitiveOption);
 
 	auto it = urlRegex.globalMatch(input);
@@ -112,7 +117,8 @@ struct TopButtonMenuState {
 	using Type = ProxyData::Type;
 	return (proxy.type == Type::Socks5)
 		|| (proxy.type == Type::Mtproto)
-		|| (proxy.type == Type::Web);
+		|| (proxy.type == Type::Web)
+		|| (proxy.type == Type::Naive);
 }
 
 [[nodiscard]] bool ProxyCheckStatusTerminal(MTP::ProxyCheckStatus status) {
@@ -180,6 +186,7 @@ struct TopButtonMenuState {
 		case Type::Socks5: return u"socks"_q;
 		case Type::Mtproto: return u"proxy"_q;
 		case Type::Web: return u"webproxy"_q;
+		case Type::Naive: return u"naive"_q;
 		case Type::None:
 		case Type::Http: return QString();
 		}
@@ -195,9 +202,9 @@ struct TopButtonMenuState {
 		+ "?server=" + server
 		+ ((proxy.type != Type::Web)
 			? "&port=" + QString::number(proxy.port) : "")
-		+ ((proxy.type == Type::Socks5 && !proxy.user.isEmpty())
+		+ (((proxy.type == Type::Socks5 || proxy.type == Type::Naive) && !proxy.user.isEmpty())
 			? "&user=" + qthelp::url_encode(proxy.user) : "")
-		+ ((proxy.type == Type::Socks5 && !proxy.password.isEmpty())
+		+ (((proxy.type == Type::Socks5 || proxy.type == Type::Naive) && !proxy.password.isEmpty())
 			? "&pass=" + qthelp::url_encode(proxy.password) : "")
 		+ (((proxy.type == Type::Mtproto || proxy.type == Type::Web)
 				&& !proxy.password.isEmpty())
@@ -410,7 +417,7 @@ void ShareProxy(
 	} else {
 		proxy.host = server;
 	}
-	if (type == ProxyData::Type::Socks5) {
+	if (type == ProxyData::Type::Socks5 || type == ProxyData::Type::Naive) {
 		proxy.user = fields.value(u"user"_q);
 		proxy.password = fields.value(u"pass"_q);
 	} else if (type == ProxyData::Type::Mtproto || web) {
@@ -426,13 +433,26 @@ void ShareProxy(
 };
 
 [[nodiscard]] ProxyData ProxyDataFromLocalUrl(const QString &local) {
+ if (local.startsWith(u"naive+https://"_q, Qt::CaseInsensitive)) {
+  if (local.size() > 8192) return {};
+  const auto url = QUrl(local.mid(6), QUrl::StrictMode);
+  if (!url.isValid() || url.host().isEmpty() || (!url.path().isEmpty() && url.path() != u"/"_q)
+   || url.hasQuery() || url.hasFragment() || url.port(443) <= 0 || url.port(443) > 65535) return {};
+  auto proxy = ProxyData(); proxy.type = ProxyData::Type::Naive;
+  proxy.host = url.host(); proxy.port = url.port(443);
+  proxy.user = url.userName(QUrl::FullyDecoded); proxy.password = url.password(QUrl::FullyDecoded);
+  return proxy;
+ }
+
 	const auto protocol = u"tg://"_q;
 	const auto proxyString = u"proxy"_q;
 	const auto socksString = u"socks"_q;
 	const auto webproxyString = u"webproxy"_q;
+	const auto naiveString = u"naive"_q;
 	if (!local.startsWith(protocol + proxyString, Qt::CaseInsensitive)
 		&& !local.startsWith(protocol + socksString, Qt::CaseInsensitive)
-		&& !local.startsWith(protocol + webproxyString, Qt::CaseInsensitive)) {
+		&& !local.startsWith(protocol + webproxyString, Qt::CaseInsensitive)
+		&& !local.startsWith(protocol + naiveString, Qt::CaseInsensitive)) {
 		return ProxyData();
 	}
 	const auto command = base::StringViewMid(local, protocol.size(), 8192);
@@ -442,14 +462,17 @@ void ShareProxy(
 		const auto midExpression = base::StringViewMid(expression, 1);
 		const auto isSocks = midExpression.startsWith(socksString);
 		const auto isWeb = midExpression.startsWith(webproxyString);
-		if (!midExpression.startsWith(proxyString) && !isSocks && !isWeb) {
+		const auto isNaive = midExpression.startsWith(naiveString);
+		if (!midExpression.startsWith(proxyString) && !isSocks && !isWeb && !isNaive) {
 			continue;
 		}
 		const auto match = regex_match(expression, command, options);
 		if (!match) {
 			continue;
 		}
-		const auto type = isWeb
+		const auto type = isNaive
+			? ProxyData::Type::Naive
+			: isWeb
 			? ProxyData::Type::Web
 			: isSocks
 			? ProxyData::Type::Socks5
@@ -1327,6 +1350,52 @@ void ProxiesBox::setupContent() {
 	const auto left = columns->left();
 	const auto right = columns->right();
 
+
+#ifdef NETGRAM_NATIVE_TRANSPORT
+ const auto warpAbout = right->add(object_ptr<Ui::FlatLabel>(right,
+  tr::lng_netgram_warp_about(tr::now), st::boxDividerLabel), st::proxySettingsRightAboutPadding);
+ const auto warpToggle = right->add(object_ptr<Ui::Checkbox>(right,
+  tr::lng_netgram_warp_enable(tr::now), Zsg::Warp::Enabled()), st::proxySettingsRightCheckPadding);
+ warpToggle->setAllowTextLines(2);
+ const auto warpStatus = right->add(object_ptr<Ui::FlatLabel>(right,
+  Zsg::Warp::StatusText(), st::boxDividerLabel), st::proxySettingsRightAboutPadding);
+ warpToggle->checkedChanges() | rpl::on_next([=](bool enabled) {
+  Zsg::Warp::SetEnabled(enabled); warpStatus->setText(Zsg::Warp::StatusText());
+ }, warpToggle->lifetime());
+ const auto warpTimer = new QTimer(warpStatus);
+ warpTimer->setInterval(1000);
+ QObject::connect(warpTimer, &QTimer::timeout, warpStatus, [=] { warpStatus->setText(Zsg::Warp::StatusText()); });
+ warpTimer->start();
+#endif
+ const auto pathTest = right->add(object_ptr<Ui::FlatLabel>(right,
+  tr::lng_netgram_path_about(tr::now), st::boxDividerLabel), st::proxySettingsRightAboutPadding);
+ const auto realNames = right->add(object_ptr<Ui::Checkbox>(right,
+  tr::lng_netgram_path_names(tr::now), false), st::proxySettingsRightCheckPadding);
+ realNames->setAllowTextLines(2);
+ const auto allServers = right->add(object_ptr<Ui::Checkbox>(right,
+  tr::lng_netgram_path_all(tr::now), false), st::proxySettingsRightCheckPadding);
+ allServers->setAllowTextLines(2);
+ const auto startCheck = right->add(object_ptr<Ui::LinkButton>(right,
+  tr::lng_netgram_path_start(tr::now)), st::proxySettingsRightAboutPadding);
+ startCheck->setClickedCallback([=] {
+  if (Netgram::PathTest::Running()) { pathTest->setText(tr::lng_netgram_path_running(tr::now)); return; }
+  pathTest->setText(tr::lng_netgram_path_running(tr::now));
+  Netgram::PathTest::Start({ .realNames = realNames->checked(), .allServers = allServers->checked() },
+   crl::guard(pathTest, [=](int percent) {
+    pathTest->setText(tr::lng_netgram_path_running(tr::now) + u" "_q + QString::number(percent) + u"%"_q);
+   }), crl::guard(pathTest, [=](QString path) {
+    pathTest->setText(path.isEmpty() ? tr::lng_netgram_path_failed(tr::now)
+     : tr::lng_netgram_path_saved(tr::now) + u" "_q + QDir::toNativeSeparators(path));
+   }));
+ });
+ const auto stopCheck = right->add(object_ptr<Ui::LinkButton>(right,
+  tr::lng_netgram_path_stop(tr::now)), st::proxySettingsRightAboutPadding);
+ stopCheck->setClickedCallback([=] { Netgram::PathTest::Cancel(); });
+ const auto checkFolder = right->add(object_ptr<Ui::LinkButton>(right,
+  tr::lng_netgram_path_folder(tr::now)), st::proxySettingsRightAboutPadding);
+ checkFolder->setClickedCallback([] {
+  QDesktopServices::openUrl(QUrl::fromLocalFile(Netgram::PathTest::LogsFolder()));
+ });
 	_tryIPv6 = right->add(
 		object_ptr<Ui::Checkbox>(
 			right,
@@ -1977,7 +2046,8 @@ void ProxyBox::refreshButtons() {
 	if (_allowShare
 		&& (type == Type::Socks5
 			|| type == Type::Mtproto
-			|| type == Type::Web)) {
+			|| type == Type::Web
+			|| type == Type::Naive)) {
 		addLeftButton(tr::lng_proxy_share(), [=] { share(); });
 	}
 }
@@ -2045,6 +2115,9 @@ void ProxyBox::setupTypes() {
 		{ Type::Socks5, u"SOCKS5"_q },
 		{ Type::Http, u"HTTP"_q },
 		{ Type::Web, u"WEB"_q },
+#ifdef NETGRAM_NATIVE_TRANSPORT
+		{ Type::Naive, u"NAIVE"_q },
+#endif
 	};
 	for (const auto &[type, label] : types) {
 		_content->add(
@@ -2207,7 +2280,7 @@ void ProxyBox::setupControls(const ProxyData &data) {
 	const auto handleType = [=](Type type) {
 		const auto web = (type == Type::Web);
 		const auto credentialsShown
-			= (type == Type::Http || type == Type::Socks5);
+			= (type == Type::Http || type == Type::Socks5 || type == Type::Naive);
 		const auto mtprotoShown = (type == Type::Mtproto || web);
 		_socketAddress->toggle(!web, anim::type::instant);
 		_webAddress->toggle(web, anim::type::instant);
@@ -2413,7 +2486,7 @@ void ProxiesBoxController::ShowApplyConfirmation(
 		if (type != Type::Web) {
 			add(QString::number(proxy.port), tr::lng_proxy_box_port());
 		}
-		if (type == Type::Socks5) {
+		if (type == Type::Socks5 || type == Type::Naive) {
 			add(proxy.user, tr::lng_proxy_box_username());
 			add(proxy.password, tr::lng_proxy_box_password());
 		} else if (type == Type::Mtproto || type == Type::Web) {
@@ -3051,6 +3124,7 @@ void ProxiesBoxController::updateView(const Item &item) {
 		case Type::Socks5: return u"SOCKS5"_q;
 		case Type::Mtproto: return u"MTPROTO"_q;
 		case Type::Web: return u"WEB"_q;
+		case Type::Naive: return u"NAIVE"_q;
 		}
 		Unexpected("Proxy type in ProxiesBoxController::updateView.");
 	}();

@@ -1936,6 +1936,18 @@ PRIVATE
     mtproto/proxy/resolving_connection.h
     mtproto/proxy/socket_factory.cpp
     mtproto/proxy/socket_factory.h
+    mtproto/proxy/native/zsg_warp.cpp
+    mtproto/proxy/native/zsg_warp.h
+    mtproto/proxy/native/zsg_naive_socket.cpp
+    mtproto/proxy/native/zsg_naive_socket.h
+    mtproto/proxy/native/zsg_naive_api.cpp
+    mtproto/proxy/native/zsg_naive_api.h
+    mtproto/proxy/pathtest/pathtest_core.cpp
+    mtproto/proxy/pathtest/pathtest_core.h
+    mtproto/proxy/pathtest/pathtest_probe.cpp
+    mtproto/proxy/pathtest/pathtest_probe.h
+    mtproto/proxy/pathtest/pathtest_runner.cpp
+    mtproto/proxy/pathtest/pathtest_runner.h
     mtproto/transport/connection_tcp.cpp
     mtproto/transport/connection_tcp.h
     mtproto/core_types.h
@@ -3468,3 +3480,29 @@ endif()
 add_custom_command(TARGET Telegram POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         ${netgram_plugins_dir}/python $<TARGET_FILE_DIR:Telegram>/python/netgram)
+
+# Optional, explicitly supplied native transport. Never accept an unpinned DLL.
+if (WIN32)
+    target_link_libraries(Telegram PRIVATE crypt32)
+    if (NETGRAM_NATIVE_TRANSPORT_LIBRARY)
+        file(SHA256 "${NETGRAM_NATIVE_TRANSPORT_LIBRARY}" netgram_native_sha)
+        if (NOT netgram_native_sha STREQUAL "c3442ba972f9704f1fbe9a6662a733c12d63e372bcfb89e21bbd57ead17b4af4")
+            message(FATAL_ERROR "Native transport library digest mismatch")
+        endif()
+        set(netgram_native_gen "${CMAKE_CURRENT_BINARY_DIR}/netgram_native_gen")
+        file(MAKE_DIRECTORY "${netgram_native_gen}")
+        file(TO_CMAKE_PATH "${NETGRAM_NATIVE_TRANSPORT_LIBRARY}" netgram_native_path)
+        file(WRITE "${netgram_native_gen}/native_transport.rc" "ZSGNAIVE RCDATA \"${netgram_native_path}\"\n")
+        file(WRITE "${netgram_native_gen}/zsg_naive_embedded.h" "#define ZSG_NAIVE_EMBEDDED_SHA256 \"${netgram_native_sha}\"\n")
+        target_sources(Telegram PRIVATE "${netgram_native_gen}/native_transport.rc")
+        set_source_files_properties("${netgram_native_gen}/native_transport.rc" PROPERTIES OBJECT_DEPENDS "${NETGRAM_NATIVE_TRANSPORT_LIBRARY}")
+        target_include_directories(Telegram PRIVATE "${netgram_native_gen}")
+        target_compile_definitions(Telegram PRIVATE NETGRAM_NATIVE_TRANSPORT=1)
+    endif()
+endif()
+
+add_executable(netgram_path_core_tests EXCLUDE_FROM_ALL
+    ${src_loc}/mtproto/proxy/pathtest/pathtest_core.cpp
+    ${src_loc}/tests/netgram_path_core_tests.cpp)
+target_include_directories(netgram_path_core_tests PRIVATE ${src_loc})
+target_compile_features(netgram_path_core_tests PRIVATE cxx_std_17)

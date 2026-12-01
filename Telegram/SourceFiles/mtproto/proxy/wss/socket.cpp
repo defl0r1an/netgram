@@ -1583,11 +1583,10 @@ void WssSocket::onEncrypted() {
 	connectionProgress(_phase);
 }
 
-void WssSocket::sendHttpUpgrade() {
-	_secWebSocketKey = QString::fromLatin1(RandomBytes(16).toBase64());
-	auto host = _route.domain;
-	if (_route.relayPort != 443) {
-		host += u":%1"_q.arg(_route.relayPort);
+QByteArray WssUpgradeRequest(const WssRoute &route, const QString &key) {
+	auto host = route.domain;
+	if (route.relayPort != 443) {
+		host += u":%1"_q.arg(route.relayPort);
 	}
 	const auto request = (u"GET %1 HTTP/1.1\r\n"
 		u"Host: %2\r\n"
@@ -1600,9 +1599,14 @@ void WssSocket::sendHttpUpgrade() {
 		u"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
 		u"AppleWebKit/537.36 (KHTML, like Gecko) "
 		u"Chrome/131.0.0.0 Safari/537.36\r\n"
-		u"\r\n"_q).arg(_route.path, host, _secWebSocketKey);
+		u"\r\n"_q).arg(route.path, host, key);
 	const auto utf8 = request.toUtf8();
-	_socket.write(utf8);
+	return utf8;
+}
+
+void WssSocket::sendHttpUpgrade() {
+ _secWebSocketKey = QString::fromLatin1(RandomBytes(16).toBase64());
+ _socket.write(WssUpgradeRequest(_route, _secWebSocketKey));
 }
 
 bool WssSocket::tryFinishUpgrade() {
@@ -1675,9 +1679,9 @@ bool WssSocket::retryRefusedUpgrade(const QByteArray &header) {
 	return true;
 }
 
-bool WssSocket::checkUpgradeAccept(const QByteArray &header) const {
+bool WssUpgradeAccepted(const QByteArray &header, const QString &key) {
 	const auto expected = QCryptographicHash::hash(
-		_secWebSocketKey.toLatin1()
+		key.toLatin1()
 			+ QByteArrayLiteral("258EAFA5-E914-47DA-95CA-C5AB0DC85B11"),
 		QCryptographicHash::Sha1).toBase64();
 	const auto lowered = header.toLower();
@@ -1693,6 +1697,10 @@ bool WssSocket::checkUpgradeAccept(const QByteArray &header) const {
 	const auto from = pos + marker.size();
 	const auto value = header.mid(from, valueEnd - from).trimmed();
 	return (value == expected);
+}
+
+bool WssSocket::checkUpgradeAccept(const QByteArray &header) const {
+ return WssUpgradeAccepted(header, _secWebSocketKey);
 }
 
 void WssSocket::onReadyRead() {
@@ -1838,5 +1846,574 @@ void WssSocket::sendFrame(quint8 opcode, bytes::const_span data) {
 	}
 	_socket.write(frame);
 }
+
+NativeWssSocket::NativeWssSocket(
+	not_null<RuntimeEnvironment*> runtime,
+	not_null<QThread*> thread,
+	const QNetworkProxy &proxy,
+	bool protocolForFiles,
+	WssRoute route)
+: AbstractSocket(runtime, thread)
+, _route(std::move(route)) {
+	_socket.moveToThread(thread);
+	_socket.setProxy(proxy);
+	_forFiles = protocolForFiles;
+	const auto wrap = [&](auto handler) {
+		return [=](auto &&...args) {
+			InvokeQueued(this, [=] { handler(args...); });
+		};
+	};
+	using Error = QAbstractSocket::SocketError;
+	connect(
+		&_socket,
+		&QAbstractSocket::connected,
+		wrap([=] { onTcpConnected(); }));
+	connect(
+		&_socket,
+		&QAbstractSocket::disconnected,
+		wrap([=] { _disconnected.fire({}); }));
+	connect(
+		&_socket,
+		&QAbstractSocket::readyRead,
+		wrap([=] { onReadyRead(); }));
+	connect(
+		&_socket,
+		&QAbstractSocket::errorOccurred,
+		wrap([=](Error e) { handleError(e); }));
+}
+
+NativeWssSocket::~NativeWssSocket() {
+	releaseClient();
+	if (!_openedAt) {
+		return;
+	} else if (_rotated) {
+		// A tunnel file connection lives for one part; a line for each of
+		// them would flood the log, so they are summed up instead.
+		NoteRotatedTunnelSocket(
+			_runtime,
+			_bytesSent,
+			_bytesReceived,
+			crl::now() - _openedAt);
+		return;
+	}
+	// One line per relay socket: which route it took, how far the handshake
+	// got, how much went each way and how long it lived.
+	const auto since = [&](crl::time at) {
+		return at ? QString::number(at - _openedAt) : u"-1"_q;
+	};
+	WriteProxyDiagnosticsLine(_runtime, {
+		.source = ProxyDiagnosticsSource::Network,
+		.phase = ProxyDiagnosticsPhase::AttemptSummary,
+		.severity = ProxyDiagnosticsSeverity::Info,
+		.transport = _route.tunnel
+			? u"WSSTunnel"_q
+			: IsCdn(_route)
+			? u"WSSFront"_q
+			: u"WSS"_q,
+		.socketId = _debugId,
+		.message = u"wss_session host=%1 tcp=%2 upgraded=%3 tx=%4 rx=%5 ready_ms=%6 first_data_ms=%7 life_ms=%8 upgrade_retries=%9 phase=%10 error=[%11]"_q
+			.arg(_currentHost)
+			.arg(_tcpConnected ? 1 : 0)
+			.arg(_upgraded ? 1 : 0)
+			.arg(_bytesSent)
+			.arg(_bytesReceived)
+			.arg(since(_upgradedAt))
+			.arg(since(_firstDataAt))
+			.arg(crl::now() - _openedAt)
+			.arg(_upgradeRetries)
+			.arg(int(_phase))
+			.arg(_lastError),
+		.route = _route.domain,
+	});
+}
+
+void NativeWssSocket::connectToHost(const QString &address, int port) {
+	Q_UNUSED(port);
+	// MTProto-over-WSS always connects to the relay route; the DC
+	// endpoint (address, port) is intentionally ignored - the relay routes
+	// to the right data center based on the SNI / Host domain.
+	if (_route.tunnel) {
+		_route.path = u"/apiws?dst="_q + address;
+	}
+	_usedFallback = PreferRelayFallback(_route);
+	_openedAt = crl::now();
+	connectToRelayHost();
+}
+
+void NativeWssSocket::connectToRelayHost() {
+	const auto host = _usedFallback ? _route.relayHostFallback : _route.relayHost;
+	_currentHost = host;
+	_tcpConnected = false;
+	releaseClient();
+	// The TLS handshake starts once TCP is up (onTcpConnected): the library
+	// speaks it, with the route's domain as SNI and the name to verify.
+	_socket.connectToHost(host, quint16(_route.relayPort));
+}
+
+bool NativeWssSocket::plainDcMarker() const {
+	return IsCdn(_route);
+}
+
+bool NativeWssSocket::outputDrained() const {
+	// A photo going out slowly gets no answer until its part is complete, so
+	// silence while bytes still wait to be written is an upload in progress,
+	// not a frozen front.
+	return !_socket.bytesToWrite();
+}
+
+void NativeWssSocket::noteFrontFailed() {
+	if (!IsCdn(_route) || _frontFailureNoted) {
+		return;
+	}
+	_frontFailureNoted = true;
+	AdvanceCdn(_route);
+	if (!_tcpConnected
+		&& (TcpRecentlyConnected(_route, _currentHost)
+			|| TcpRecentlyConnected(_route, kAnyCdnHost))) {
+		// Another front reached TCP just now: the provider dropped this
+		// flow's SYN, the fronts are fine.
+		return;
+	}
+	// A front refused at any stage, 503 included, is counted: otherwise a
+	// Flowseal-wide outage would never reach the tunnel.
+	NoteRouteUnreachable(_route);
+}
+
+bool NativeWssSocket::takeRotation() {
+	const auto limit = _forFiles ? kTunnelRotateBytes : kTunnelMainRotateBytes;
+	if (!_route.tunnel || _bytesReceived < limit) {
+		return false;
+	}
+	_rotated = true;
+	return true;
+}
+
+bool NativeWssSocket::isGoodStartNonce(bytes::const_span nonce) {
+	Expects(nonce.size() >= 2 * sizeof(uint32));
+
+	const auto zero = binary::Read<uchar>(nonce);
+	const auto first = binary::Read<uint32>(nonce);
+	const auto second = binary::ReadAt<uint32>(nonce, sizeof(uint32));
+	const auto reserved01 = 0x000000EFU;
+	const auto reserved11 = 0x44414548U;
+	const auto reserved12 = 0x54534F50U;
+	const auto reserved13 = 0x20544547U;
+	const auto reserved14 = 0xEEEEEEEEU;
+	const auto reserved15 = 0xDDDDDDDDU;
+	const auto reserved16 = 0x02010316U;
+	const auto reserved21 = 0x00000000U;
+	return (zero != reserved01)
+		&& (first != reserved11)
+		&& (first != reserved12)
+		&& (first != reserved13)
+		&& (first != reserved14)
+		&& (first != reserved15)
+		&& (first != reserved16)
+		&& (second != reserved21);
+}
+
+void NativeWssSocket::timedOut() {
+	if (IsCdn(_route)) {
+		if (!_upgraded || !_bytesReceived) {
+			noteFrontFailed();
+		} else if (_bytesReceived < kCdnProofBytes && outputDrained()) {
+			// The front answered and then went quiet with nothing left to
+			// send: the freeze the tunnel suffers. Counted apart from
+			// refusals, and only a session past kCdnProofBytes clears it.
+			AdvanceCdn(_route);
+			NoteCdnStalled(_route, _bytesReceived);
+		}
+		return;
+	}
+	if (_upgraded) {
+		if (_route.tunnel
+			&& !_bytesReceived
+			&& crl::now() - _upgradedAt >= kTunnelSilentAfter) {
+			// The tunnel upgraded and then delivered nothing at all. A tunnel
+			// that froze after some data is throttled, not dead: suppressing
+			// it sent DC1 to direct TCP, which the same network blocks
+			// outright, and files did not load at all for two minutes.
+			NoteRouteUnreachable(_route);
+			logError(0, u"WSS tunnel silent after upgrade"_q);
+		}
+		return;
+	}
+	if (!_tcpConnected && TcpRecentlyConnected(_route, _currentHost)) {
+		// Соседние сокеты к этому адресу только что подключались: провайдер
+		// съел SYN одного потока. Новый сокет пройдёт, а переход на запасной
+		// адрес или в туннель здесь только навредит.
+		return;
+	}
+	// The session watchdog is killing this socket before any socket error
+	// arrived. Remember which relay host stalled so the next socket starts
+	// from the other one instead of repeating the same dead-host attempt.
+	if (!_upgraded
+		&& !_hostFlipped
+		&& MoveToNextRelayAddress(_route, _usedFallback).isEmpty()) {
+		NoteRelayAttemptFailed(_route, _usedFallback);
+	}
+	if (!_upgraded && !_tcpConnected) {
+		// Не дошли даже до установленного TCP: адрес релея недоступен, а не
+		// протокол сломан.
+		if (IsOfficialRelay(_route) && !_usedFallback) {
+			NoteRouteUnreachable(RelayAddressRoute(_route));
+		}
+		NoteRouteUnreachable(_route);
+		SuppressRelayAddressWithDomain(_route);
+	}
+}
+
+bool NativeWssSocket::isConnected() {
+	return _upgraded
+		&& (_socket.state() == QAbstractSocket::ConnectedState);
+}
+
+bool NativeWssSocket::hasBytesAvailable() {
+	return !_readBuffer.isEmpty();
+}
+
+int64 NativeWssSocket::read(bytes::span buffer) {
+	const auto count = std::min(
+		int64(buffer.size()),
+		int64(_readBuffer.size()));
+	if (count <= 0) {
+		return 0;
+	}
+	binary::Copy(
+		buffer,
+		bytes::make_span(_readBuffer.constData(), count));
+	_readBuffer.remove(0, int(count));
+	return count;
+}
+
+void NativeWssSocket::write(bytes::const_span prefix, bytes::const_span buffer) {
+	Expects(!buffer.empty());
+
+	// Frame boundaries are free EXCEPT for the very first binary frame after
+	// the upgrade: the relay parses the 64-byte obfuscation header out of that
+	// single frame's payload and never revisits the decision. A shorter first
+	// frame is fatal and silent - the relay simply never answers, which looks
+	// exactly like a network problem. Neither one TCP write nor real WebSocket
+	// fragmentation helps; only the frame payload counts. Measured against the
+	// live relays on 2026-08-08: 63 bytes never answered, 64 always did.
+	// Combining the header with the first packet keeps that guarantee here.
+	if (prefix.empty()) {
+		sendMessage(buffer);
+		return;
+	}
+	auto combined = bytes::vector(prefix.size() + buffer.size());
+	auto combinedBytes = bytes::make_span(combined);
+	binary::Copy(combinedBytes, prefix);
+	binary::Copy(combinedBytes.subspan(prefix.size()), buffer);
+	sendMessage(bytes::make_span(combined));
+}
+
+int32 NativeWssSocket::debugState() {
+	return _socket.state();
+}
+
+QString NativeWssSocket::debugPostfix() const {
+	return u"WS"_q;
+}
+
+HandshakePhase NativeWssSocket::handshakePhase() const {
+	return _phase;
+}
+
+QString NativeWssSocket::transportName() const {
+	return u"WSS"_q;
+}
+
+void NativeWssSocket::handleError(int errorCode, const QString &text) {
+	// Kept for the wss_session line: without it a log of failed sockets says only "tcp=1 upgraded=0" and not why.
+	_lastError = QString::number(errorCode) + u" "_q + (text.isEmpty() ? _socket.errorString() : text);
+	// On a connect/handshake failure, retry once via the other relay host
+	// (hardcoded IP <-> domain) before giving up, so a blocked or stale
+	// relay IP does not kill web-relay connectivity. The failure is recorded
+	// so the next socket starts from the host that still may work.
+	if (!_upgraded && !_hostFlipped && !_addressMoved) {
+		// DC2/DC4 have a second ingress: try it before the DNS name, which
+		// depends on the resolver and may land on the same blocked address.
+		const auto next = MoveToNextRelayAddress(_route, _usedFallback);
+		if (!next.isEmpty()) {
+			_addressMoved = true;
+			_route.relayHost = next;
+			_phase = HandshakePhase::None;
+			_socket.abort();
+			connectToRelayHost();
+			return;
+		}
+	}
+	if (!_upgraded && !_hostFlipped && HasRelayFallback(_route)) {
+		NoteRelayAttemptFailed(_route, _usedFallback);
+		_hostFlipped = true;
+		_usedFallback = !_usedFallback;
+		_phase = HandshakePhase::None;
+		_socket.abort();
+		connectToRelayHost();
+		return;
+	}
+	if (!_upgraded && !_hostFlipped) {
+		NoteRelayAttemptFailed(_route, _usedFallback);
+	}
+	if (!_upgraded) {
+		noteFrontFailed();
+	}
+	if (!_upgraded
+		&& !_tcpConnected
+		&& !_route.tunnel
+		&& !IsCdn(_route)
+		&& !TcpRecentlyConnected(_route, _currentHost)) {
+		// Refused outright (a reset, a reject, no such host) instead of
+		// staying silent: the session never waits out a budget for such a
+		// socket, so timedOut() never counted it, the relay was never
+		// suppressed and the fronts were never tried (VM test 02.10: two
+		// minutes of retries against a rejecting relay).
+		if (IsOfficialRelay(_route) && _hostFlipped) {
+			NoteRouteUnreachable(RelayAddressRoute(_route));
+		}
+		NoteRouteUnreachable(_route);
+		SuppressRelayAddressWithDomain(_route);
+	}
+	logError(errorCode, text.isEmpty() ? _socket.errorString() : text);
+	_error.fire_copy(errorCode);
+}
+
+void NativeWssSocket::onTcpConnected() {
+	_tcpConnected = true;
+	NoteTcpConnected(_route, _currentHost);
+	_phase = HandshakePhase::TcpConnected;
+	connectionProgress(_phase);
+	startClient();
+}
+
+// One place builds the library config of a route: this socket and the
+// "Check connection" probe (zsg_pathtest) both come through here.
+WssClientConfig::WssClientConfig(const WssRoute &route) {
+	_domain = route.domain.toUtf8();
+	_path = route.path.toUtf8();
+	const auto &trust = Zsg::Naive::SystemTrust();
+	const auto &identity = Zsg::Naive::BrowserIdentity();
+	_config = Zsg::Naive::WsConfig();
+	_config.host = _domain.constData();
+	_config.port = uint16_t(route.relayPort);
+	// A Cloudflare front: the TLS server name is the zone ("pclead.co.uk"),
+	// and the kwsN.<zone> name that picks the DC travels only in the
+	// encrypted Host header. Every front used to put "kwsN." into the
+	// clear-text SNI, one pattern a network could match to cut them all.
+	if (IsCdn(route)) {
+		const auto dot = route.domain.indexOf('.');
+		if (dot > 0 && dot + 1 < route.domain.size()) {
+			_sni = route.domain.mid(dot + 1).toUtf8();
+			_config.sni = _sni.constData();
+		}
+	}
+	_config.plain = 0;
+	_config.path = _path.constData();
+	_config.origin = "https://web.telegram.org";
+	_config.user_agent = identity.userAgent;
+	_config.subprotocol = "binary";
+	_config.extra_roots_pem = trust.pem.constData();
+	_config.extra_roots_der = trust.certs.data();
+	_config.extra_roots_der_count = trust.certs.size();
+	_config.offer_deflate = 1;
+}
+
+// The TLS handshake, the HTTP upgrade and the WebSocket framing are the
+// zsgnaive library's: the same Chrome 158 handshake and the header order of a
+// Chrome WebSocket request. This class only moves bytes.
+void NativeWssSocket::startClient() {
+	auto loadError = QString();
+	_api = Zsg::Naive::LoadApi(&loadError);
+	if (!_api) {
+		handleError(
+			QAbstractSocket::SslInternalError,
+			u"WSS "_q + loadError);
+		return;
+	}
+	_clientConfig = std::make_unique<WssClientConfig>(_route);
+	char error[256] = {};
+	_client = _api->wsNew(&_clientConfig->config(), error, sizeof(error));
+	if (!_client) {
+		handleError(
+			QAbstractSocket::SslInternalError,
+			u"WSS client create failed: "_q + QString::fromLatin1(error));
+		return;
+	}
+	[[maybe_unused]] const auto alive = pumpClient();
+}
+
+void NativeWssSocket::releaseClient() {
+	if (_client) {
+		_api->wsFree(_client);
+		_client = nullptr;
+	}
+}
+
+bool NativeWssSocket::pumpClient() {
+	if (!_client) {
+		return false;
+	}
+	uint8_t chunk[(16 * 1024)];
+	while (true) {
+		const auto taken = _api->wsTakeNetwork(_client, chunk, sizeof(chunk));
+		if (!taken) {
+			break;
+		}
+		_socket.write(reinterpret_cast<const char*>(chunk), qint64(taken));
+	}
+	const auto state = _api->wsState(_client);
+	if (state >= Zsg::Naive::WsUpgrading
+		&& _phase < HandshakePhase::ClientHelloSent) {
+		_phase = HandshakePhase::ClientHelloSent;
+		connectionProgress(_phase);
+	}
+	if (state == Zsg::Naive::WsOpen && !_upgraded) {
+		finishUpgrade();
+	} else if (state == Zsg::Naive::WsRefused) {
+		return handleRefusedUpgrade();
+	} else if (state == Zsg::Naive::WsFailed) {
+		const auto reason = QString::fromLatin1(_api->wsError(_client));
+		if (_upgraded) {
+			logError(0, u"WSS "_q + reason);
+			_error.fire_copy(AbstractConnection::kErrorCodeOther);
+		} else {
+			// A failed handshake or upgrade is handled like the QSslSocket
+			// failure it replaces: the other relay host gets its turn.
+			handleError(
+				QAbstractSocket::SslHandshakeFailedError,
+				u"WSS "_q + reason);
+		}
+		return false;
+	}
+	if (_upgraded) {
+		collectMessages();
+		if (_client && _api->wsState(_client) == Zsg::Naive::WsClosed) {
+			logError(0, u"WSS close frame received"_q);
+			_error.fire_copy(AbstractConnection::kErrorCodeOther);
+			return false;
+		}
+	}
+	return _client != nullptr;
+}
+
+void NativeWssSocket::finishUpgrade() {
+	_upgraded = true;
+	_upgradedAt = crl::now();
+	if (!_route.tunnel && !IsCdn(_route)) {
+		// The Cloudflare tunnel upgrades fine and then freezes after ~16 KB
+		// on a throttled network; it proves itself in collectMessages
+		// instead, and so do the fronts, which also upgrade for silent paths.
+		NoteRouteReachable(_route);
+		if (IsOfficialRelay(_route) && !_usedFallback) {
+			// Only an answer through the hardcoded address clears it; the
+			// DNS fallback reaches another one.
+			NoteRouteReachable(RelayAddressRoute(_route));
+			NoteRelayAddressWorked(_route);
+		}
+	}
+	NoteRelayUpgraded(_route, _usedFallback);
+	_phase = HandshakePhase::ServerHelloOk;
+	connectionProgress(_phase);
+	_connected.fire({});
+}
+
+bool NativeWssSocket::handleRefusedUpgrade() {
+	// A front connection is either served at once or answers 503 to every
+	// upgrade; an empty keep-alive 503 leaves the connection clean for the
+	// next request, which costs ~25 ms against a new TCP+TLS dial. The
+	// library says whether this connection can ask again.
+	if (IsCdn(_route)
+		&& _upgradeRetries < kCdnUpgradeRetries
+		&& _api->wsUpgradeRetryable(_client)
+		&& _api->wsRetryUpgrade(_client)) {
+		++_upgradeRetries;
+		return pumpClient();
+	}
+	const auto status = _api->wsUpgradeStatus(_client);
+	noteFrontFailed();
+	if (_route.tunnel && status == 429) {
+		NoteTunnelQuotaExhausted(_route);
+	}
+	logError(0, u"WSS HTTP upgrade rejected (HTTP %1)"_q.arg(status));
+	_error.fire_copy(AbstractConnection::kErrorCodeOther);
+	return false;
+}
+
+void NativeWssSocket::onReadyRead() {
+	if (!_client) {
+		return;
+	}
+	while (_socket.bytesAvailable() > 0) {
+		const auto data = _socket.read((16 * 1024));
+		if (data.isEmpty()) {
+			break;
+		}
+		_api->wsFeedNetwork(
+			_client,
+			reinterpret_cast<const uint8_t*>(data.constData()),
+			size_t(data.size()));
+	}
+	[[maybe_unused]] const auto alive = pumpClient();
+}
+
+void NativeWssSocket::collectMessages() {
+	auto produced = false;
+	while (_client) {
+		const auto size = _api->wsNextMessageSize(_client);
+		if (!size) {
+			break;
+		}
+		_bytesReceived += qint64(size);
+		if (_route.tunnel
+			&& !_tunnelProven
+			&& _bytesReceived >= kTunnelRotateBytes) {
+			_tunnelProven = true;
+			NoteRouteReachable(_route);
+		}
+		if (IsCdn(_route) && !_frontAnswered) {
+			_frontAnswered = true;
+			NoteRouteReachable(_route);
+		}
+		if (IsCdn(_route)
+			&& !_frontProven
+			&& _bytesReceived >= kCdnProofBytes) {
+			_frontProven = true;
+			NoteCdnProven(_route);
+		}
+		const auto at = int(_readBuffer.size());
+		_readBuffer.resize(at + int(size));
+		_api->wsPopMessage(
+			_client,
+			reinterpret_cast<uint8_t*>(_readBuffer.data()) + at,
+			size);
+		produced = true;
+	}
+	if (produced) {
+		if (_phase == HandshakePhase::ServerHelloOk) {
+			_phase = HandshakePhase::FirstDataReceived;
+			_firstDataAt = crl::now();
+			connectionProgress(_phase);
+		}
+		_readyRead.fire({});
+	}
+}
+
+void NativeWssSocket::sendMessage(bytes::const_span data) {
+	if (!_client) {
+		return;
+	}
+	_bytesSent += qint64(data.size());
+	if (_api->wsSend(
+			_client,
+			reinterpret_cast<const uint8_t*>(data.data()),
+			data.size()) != 1) {
+		logError(0, u"WSS send failed"_q);
+		_error.fire_copy(AbstractConnection::kErrorCodeOther);
+		return;
+	}
+	[[maybe_unused]] const auto alive = pumpClient();
+}
+
 
 } // namespace MTP::details

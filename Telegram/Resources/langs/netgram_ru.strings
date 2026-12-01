@@ -1397,3 +1397,16 @@ ayu_* values are based on the upstream Russian translation.
 "lng_netgram_secret_warning" = "Предупреждать о паролях и ключах в сообщениях";
 
 "lng_netgram_plugins_x_plugin_desktop_short" = "Для ПК";
+
+// Connection path diagnostics.
+"lng_netgram_path_about" = "Проверка DNS, TCP и выбранного FakeTLS/WSS-маршрута. Создаёт тестовые соединения с этим сервером. Весь список проверяется по очереди с паузами 10–20 секунд. По умолчанию адреса скрыты, данные входа прокси в отчёт не попадают. Для системного прокси сначала выберите конкретный сервер.";
+"lng_netgram_path_names" = "Добавить настоящие адреса серверов в отчёт";
+"lng_netgram_path_all" = "Проверить все сохранённые прокси (по очереди, может занять несколько минут)";
+"lng_netgram_path_start" = "Проверить соединение";
+"lng_netgram_path_running" = "Проверка соединения…";
+"lng_netgram_path_failed" = "Не выбран поддерживаемый маршрут или не удалось сохранить отчёт.";
+"lng_netgram_path_saved" = "Проверка завершена или остановлена. Отчёт:";
+"lng_netgram_path_stop" = "Остановить проверку";
+"lng_netgram_path_folder" = "Открыть отчёты диагностики";
+"lng_netgram_warp_enable" = "Использовать WARP (экспериментально)";
+"lng_netgram_warp_about" = "Вход через WARP для MTProto, FakeTLS, WSS и Naive. При включении регистрируется устройство Cloudflare; регистрация и создание туннеля обращаются к Cloudflare напрямую. Соединения приложения блокируются до восстановления туннеля. Цепочки SOCKS/HTTP/Web-прокси и диагностика при включённом WARP недоступны. Это не системный VPN.";
