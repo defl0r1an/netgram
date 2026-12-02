@@ -10514,4 +10514,4 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_netgram_path_stop" = "Stop the check";
 "lng_netgram_path_folder" = "Open diagnostic reports";
 "lng_netgram_warp_enable" = "Use WARP (experimental)";
-"lng_netgram_warp_about" = "Optional WARP entry for MTProto, FakeTLS, WSS and Naive. Enabling registers a device with Cloudflare; registration and tunnel establishment contact Cloudflare directly. Application connections are blocked while the tunnel is down. SOCKS/HTTP/Web proxy chains and diagnostic probes are unavailable while WARP is on. This is not a system VPN.";
+"lng_netgram_warp_about" = "Enabling WARP registers a Cloudflare device and accepts the Cloudflare terms (https://www.cloudflare.com/application/terms/). The client tests the tunnel using Cloudflare trace. Connections wait for the tunnel. Disable other proxies except MTProxy. WARP applies to the client only.";

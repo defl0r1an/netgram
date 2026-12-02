@@ -1,0 +1,32 @@
+--- a/src/net/tools/naive/naive_proxy_bin.cc
++++ b/src/net/tools/naive/naive_proxy_bin.cc
+@@ -18,6 +18,7 @@
+ #include "base/feature_list.h"
+ #include "base/files/file_path.h"
+ #include "base/json/json_file_value_serializer.h"
++#include "base/json/json_reader.h"
+ #include "base/json/json_writer.h"
+ #include "base/logging.h"
+ #include "base/process/memory.h"
+@@ -422,7 +423,20 @@
+   const auto& proc = *base::CommandLine::ForCurrentProcess();
+   const auto& args = proc.GetArgs();
+   base::DictValue config_dict;
+-  if (args.empty() && proc.argv().size() >= 2) {
++  if (proc.HasSwitch("netgram-stdin")) {
++    // Config contains two sets of credentials. Never write it to logs or disk.
++    std::string input;
++    for (char ch; std::cin.get(ch);) {
++      if (input.size() == 65536) return EXIT_FAILURE;
++      input.push_back(ch);
++    }
++    auto dict = base::JSONReader::ReadDict(input, base::JSON_PARSE_RFC);
++    if (!dict || dict->size() != 2 || !dict->FindString("listen") ||
++        !dict->FindString("proxy")) {
++      return EXIT_FAILURE;
++    }
++    config_dict = std::move(*dict);
++  } else if (args.empty() && proc.argv().size() >= 2) {
+     config_dict = GetSwitchesAsValue(proc);
+   } else {
+     base::FilePath config_file;

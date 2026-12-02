@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/sandbox.h"
+#include "mtproto/proxy/native/zsg_warp.h"
 
 #include "base/platform/base_platform_info.h"
 #include "base/platform/base_platform_process.h"
@@ -704,7 +705,9 @@ void Sandbox::refreshGlobalProxy() {
 		: Core::App().settings().proxy().isEnabled()
 		? Core::App().settings().proxy().selected()
 		: MTP::ProxyData();
-	if (proxy.type == MTP::ProxyData::Type::Socks5
+	if (Zsg::Warp::EntryProxy()
+		|| proxy.type == MTP::ProxyData::Type::Naive
+		|| proxy.type == MTP::ProxyData::Type::Socks5
 		|| proxy.type == MTP::ProxyData::Type::Http) {
 		QNetworkProxy::setApplicationProxy(
 			MTP::ToNetworkProxy(MTP::ToDirectIpProxy(proxy)));

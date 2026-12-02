@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "mtproto/proxy/open_transport.h"
 #include "mtproto/details/mtproto_domain_resolver.h"
 
 #include "base/random.h"
@@ -373,6 +374,12 @@ void DomainResolver::resolve(const AttemptKey &key) {
 		checkExpireAndPushResult(key.domain);
 		return;
 	}
+#ifdef NETGRAM_OPEN_TRANSPORT
+	if (Netgram::Transport::ActiveRoute()) {
+		resolveByDnsOverHttps(key);
+		return;
+	}
+#endif
 	resolveBySystemDns(key.domain);
 }
 
@@ -478,6 +485,13 @@ void DomainResolver::sendNextRequest(const AttemptKey &key) {
 void DomainResolver::performRequest(
 		const AttemptKey &key,
 		const Attempt &attempt) {
+#ifdef NETGRAM_OPEN_TRANSPORT
+	const auto route = Netgram::Transport::ActiveRoute().value_or(QNetworkProxy(QNetworkProxy::NoProxy));
+	if (_manager.proxy() != route) {
+		_manager.clearConnectionCache();
+		_manager.setProxy(route);
+	}
+#endif
 	auto url = QUrl();
 	url.setScheme("https");
 	url.setHost(attempt.provider.host);

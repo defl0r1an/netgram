@@ -1409,4 +1409,4 @@ ayu_* values are based on the upstream Russian translation.
 "lng_netgram_path_stop" = "Остановить проверку";
 "lng_netgram_path_folder" = "Открыть отчёты диагностики";
 "lng_netgram_warp_enable" = "Использовать WARP (экспериментально)";
-"lng_netgram_warp_about" = "Вход через WARP для MTProto, FakeTLS, WSS и Naive. При включении регистрируется устройство Cloudflare; регистрация и создание туннеля обращаются к Cloudflare напрямую. Соединения приложения блокируются до восстановления туннеля. Цепочки SOCKS/HTTP/Web-прокси и диагностика при включённом WARP недоступны. Это не системный VPN.";
+"lng_netgram_warp_about" = "Включая WARP, вы регистрируете устройство Cloudflare и принимаете условия сервиса (https://www.cloudflare.com/application/terms/). Клиент проверяет туннель запросом к Cloudflare. Подключения ждут готовности туннеля. Для WARP отключите другие прокси, кроме MTProxy. Настройка действует внутри клиента.";

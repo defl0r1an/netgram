@@ -1351,7 +1351,7 @@ void ProxiesBox::setupContent() {
 	const auto right = columns->right();
 
 
-#ifdef NETGRAM_NATIVE_TRANSPORT
+#if defined(NETGRAM_OPEN_TRANSPORT) || defined(NETGRAM_NATIVE_TRANSPORT)
  const auto warpAbout = right->add(object_ptr<Ui::FlatLabel>(right,
   tr::lng_netgram_warp_about(tr::now), st::boxDividerLabel), st::proxySettingsRightAboutPadding);
  const auto warpToggle = right->add(object_ptr<Ui::Checkbox>(right,
@@ -2115,7 +2115,7 @@ void ProxyBox::setupTypes() {
 		{ Type::Socks5, u"SOCKS5"_q },
 		{ Type::Http, u"HTTP"_q },
 		{ Type::Web, u"WEB"_q },
-#ifdef NETGRAM_NATIVE_TRANSPORT
+#if defined(NETGRAM_OPEN_TRANSPORT) || defined(NETGRAM_NATIVE_TRANSPORT)
 		{ Type::Naive, u"NAIVE"_q },
 #endif
 	};

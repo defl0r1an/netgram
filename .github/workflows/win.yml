@@ -53,7 +53,66 @@ permissions:
 
 jobs:
 
+  transports:
+    name: Сборка открытых транспортов
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: Telegram/build/transports
+      - uses: actions/checkout@v7
+        with:
+          repository: klzgrad/naiveproxy
+          ref: d04efe1ea4477c2db24a7d0e2f068b3bee931e45
+          path: naiveproxy
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: Diniboy1123/usque
+          ref: 6aa03fc97d12848dce34eedbd187fb1077b5d1ea
+          path: usque
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: usque/go.mod
+          cache-dependency-path: usque/go.sum
+      - name: Сборка MASQUE
+        shell: bash
+        working-directory: usque
+        run: |
+          set -eu
+          cp ../Telegram/build/transports/warp_main.go main.go
+          mkdir -p ../helpers
+          go mod download
+          go mod verify
+          go build -mod=readonly -trimpath -o ../helpers/warp.exe .
+          go list -mod=readonly -deps -f '{{with .Module}}{{.Path}}@{{.Version}}|{{.Dir}}{{end}}' . > ../go-modules.txt
+      - name: Сборка Naive
+        working-directory: naiveproxy/src
+        shell: bash
+        env:
+          EXTRA_FLAGS: 'target_cpu="x64"'
+        run: |
+          set -eu
+          git -C .. apply ../Telegram/build/transports/naive-stdin.diff
+          ./get-clang.sh
+          ./build.sh
+          cp out/Release/naive.exe ../../helpers/
+      - name: Проверка транспортов и сбор уведомлений о лицензиях
+        shell: pwsh
+        run: python Telegram/build/transports/check_helpers.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: open-transports-${{ github.sha }}
+          path: helpers/
+          retention-days: 1
+
   windows:
+    needs: transports
     name: Windows x64
     runs-on: windows-latest
     timeout-minutes: 360
@@ -86,6 +145,11 @@ jobs:
         with:
           submodules: recursive
           path: ${{ env.TBUILD }}\${{ env.REPO_NAME }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: open-transports-${{ github.sha }}
+          path: open-transports
 
       - name: First set up.
         shell: bash
@@ -376,6 +440,7 @@ jobs:
           qt6 ^
           %NETGRAM_API% ^
           %NETGRAM_PACKER% ^
+          -D NETGRAM_OPEN_TRANSPORT_DIR="%GITHUB_WORKSPACE%\open-transports" ^
           -D NETGRAM_PYTHON_ROOT="%NETGRAM_PYTHON_ROOT%" ^
           -D CMAKE_CONFIGURATION_TYPES=Release ^
           -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
@@ -448,6 +513,8 @@ jobs:
           if errorlevel 1 exit /b 1
           move %OUT%\Updater.exe artifact\
           if errorlevel 1 exit /b 1
+          xcopy /E /I /Y open-transports artifact\transports\
+          if errorlevel 1 exit /b 1
           xcopy /E /I /Y %OUT%\python artifact\python\
           if errorlevel 1 exit /b 1
           if exist %OUT%\modules\x64\d3d\d3dcompiler_47.dll (
@@ -478,7 +545,7 @@ jobs:
 
           # d3dcompiler_47.dll кладется в сборку не всегда (в Windows 10+
           # он системный), поэтому в пакет — только если есть.
-          files=(-path netgram.exe -path Updater.exe -path python)
+          files=(-path netgram.exe -path Updater.exe -path python -path transports)
           if [ -f artifact/modules/x64/d3d/d3dcompiler_47.dll ]; then
             files+=(-path modules/x64/d3d/d3dcompiler_47.dll)
           fi

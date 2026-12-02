@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/application.h"
 #include "mtproto/proxy/native/zsg_warp.h"
+#include "mtproto/proxy/open_transport.h"
 
 #include "netgram/plugins/plugin_config.h"
 
@@ -342,10 +343,10 @@ void Application::run() {
 		proxies.setSelected(*proxy);
 		proxies.setSettings(MTP::ProxyData::Settings::Enabled);
 	}
-	refreshGlobalProxy(); // Depends on app settings being read.
-#ifdef NETGRAM_NATIVE_TRANSPORT
+#if defined(NETGRAM_NATIVE_TRANSPORT) || defined(NETGRAM_OPEN_TRANSPORT)
 	Zsg::Warp::Init();
 #endif
+	refreshGlobalProxy(); // Apply the persisted route before starting sessions.
 	MTP::WebProxy::StartSelfTest();
 
 	if (const auto old = Local::oldSettingsVersion(); old < AppVersion) {
@@ -1004,6 +1005,13 @@ bool Application::proxyWssFallbackEngaged() const {
 }
 
 void Application::badMtprotoConfigurationError() {
+#ifdef NETGRAM_OPEN_TRANSPORT
+	// Acknowledging an error must not disable the user's transport.
+	if (Netgram::Transport::ActiveRoute()) {
+		Ui::show(Ui::MakeInformBox(Lang::Hard::ProxyConfigError()));
+		return;
+	}
+#endif
 	if (settings().proxy().isEnabled() && !_badProxyDisableBox) {
 		const auto disableCallback = [=] {
 			setCurrentProxy(
@@ -2114,6 +2122,9 @@ void Application::refreshGlobalProxy() {
 	const auto proxy = proxySettings.isEnabled()
 		? proxySettings.selected()
 		: MTP::ProxyData();
+#ifdef NETGRAM_OPEN_TRANSPORT
+	Netgram::Transport::Select(proxy);
+#endif
 	if (proxy.type == MTP::ProxyData::Type::Web && proxy.valid()
 		&& !Zsg::Warp::EntryProxy()) {
 		MTP::WebProxy::Transport::Activate(proxy);

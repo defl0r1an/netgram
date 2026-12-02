@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "mtproto/proxy/data.h"
 #include "mtproto/proxy/native/zsg_warp.h"
+#include "mtproto/proxy/open_transport.h"
 
 #include "base/qthelp_url.h"
 #include "base/qt/qt_string_view.h"
@@ -573,6 +574,15 @@ ProxyData ToDirectIpProxy(const ProxyData &proxy, int ipIndex) {
 }
 
 QNetworkProxy ToNetworkProxy(const ProxyData &proxy) {
+	// Naive needs its own tunnel. A Qt HTTP client cannot speak the
+	// upstream protocol or use WARP alone as a substitute.
+	if (proxy.type == ProxyData::Type::Naive) {
+#ifdef NETGRAM_OPEN_TRANSPORT
+		return Netgram::Transport::Route(proxy);
+#else
+		return Zsg::Warp::BlockedProxy();
+#endif
+	}
 	if (const auto warp = Zsg::Warp::EntryProxy()) {
   if (proxy.type == ProxyData::Type::Socks5 || proxy.type == ProxyData::Type::Http || proxy.type == ProxyData::Type::Web) {
    return Zsg::Warp::BlockedProxy(); // No silently discarded user proxy, no unsupported direct chain.
@@ -582,8 +592,7 @@ QNetworkProxy ToNetworkProxy(const ProxyData &proxy) {
 	if (proxy.type == ProxyData::Type::None) {
 		return QNetworkProxy::DefaultProxy;
 	} else if (proxy.type == ProxyData::Type::Mtproto
-		|| proxy.type == ProxyData::Type::Web
-		|| proxy.type == ProxyData::Type::Naive) {
+		|| proxy.type == ProxyData::Type::Web) {
 		return QNetworkProxy::NoProxy;
 	}
 	return QNetworkProxy(
