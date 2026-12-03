@@ -1494,7 +1494,7 @@ HistoryMessageMarkupData UnsupportedMessageMarkup() {
 	auto row = std::vector<Button>();
 	row.emplace_back(
 		Button::Type::Url,
-		tr::lng_update_telegram(tr::now),
+		tr::ayu_UpdateAyuGram(tr::now),
 		Button::Visual(),
 		QByteArray("https://github.com/defl0r1an/netgram/releases"));
 	markup.rows.push_back(std::move(row));

@@ -6,7 +6,6 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "mtproto/proxy/native/zsg_warp.h"
-#include "mtproto/proxy/open_transport.h"
 
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -124,7 +123,6 @@ std::atomic<int> g_blockedPort{0};
 void PrepareBlockedRoute() {
  if (g_blockedPort.load()) return;
  auto listener = new QTcpServer(QCoreApplication::instance());
- listener->setProxy(QNetworkProxy::NoProxy);
  if (!listener->listen(QHostAddress::LocalHost, 0)) { delete listener; return; }
  g_blockedPort = listener->serverPort();
  QObject::connect(listener, &QTcpServer::newConnection, listener, [=] {
@@ -656,10 +654,6 @@ void StartEngine() {
 
 void Init() {
 	PrepareBlockedRoute();
-#ifdef NETGRAM_OPEN_TRANSPORT
-	Netgram::Transport::Init();
-	return;
-#endif
 	Load();
 	g_enabled = Data().enabled;
 	QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, [] {
@@ -671,17 +665,10 @@ void Init() {
 }
 
 bool Enabled() {
-#ifdef NETGRAM_OPEN_TRANSPORT
-	return Netgram::Transport::WarpEnabled();
-#endif
 	return Data().enabled;
 }
 
 void SetEnabled(bool enabled) {
-#ifdef NETGRAM_OPEN_TRANSPORT
-	Netgram::Transport::EnableWarp(enabled);
-	return;
-#endif
 #ifndef NETGRAM_NATIVE_TRANSPORT
 	if (enabled) return;
 #endif
@@ -704,9 +691,6 @@ void SetEnabled(bool enabled) {
 }
 
 QString StatusText() {
-#ifdef NETGRAM_OPEN_TRANSPORT
-	return Netgram::Transport::Status();
-#endif
 	const auto &data = Data();
 	if (!data.enabled) {
 		return u"Off."_q;
@@ -772,9 +756,6 @@ QNetworkProxy BlockedProxy() {
 }
 
 std::optional<QNetworkProxy> EntryProxy() {
-#ifdef NETGRAM_OPEN_TRANSPORT
-	if (Netgram::Transport::WarpEnabled()) return Netgram::Transport::Route({});
-#endif
 	const auto port = g_port.load();
 	if (!g_enabled.load()) return std::nullopt;
 	const auto selectedPort = port ? port : g_blockedPort.load();

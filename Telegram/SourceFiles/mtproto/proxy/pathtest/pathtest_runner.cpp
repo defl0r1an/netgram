@@ -1,5 +1,4 @@
 /* User-triggered path diagnostics, adapted to netgram's production transport. */
-#include "mtproto/proxy/open_transport.h"
 #include "mtproto/proxy/pathtest/pathtest_runner.h"
 #include "mtproto/proxy/pathtest/pathtest_core.h"
 #include "mtproto/proxy/pathtest/pathtest_probe.h"
@@ -189,9 +188,6 @@ QString LogsFolder() {
 }
 bool Start(RunOptions options, std::function<void(int)> progress, std::function<void(QString)> done) {
  if (g_running) return false;
-#ifdef NETGRAM_OPEN_TRANSPORT
- if (Netgram::Transport::ActiveRoute()) { if (done) done(QString()); return false; }
-#endif
  if (Zsg::Warp::Enabled()) { if (done) done(QString()); return false; }
  auto targets = Targets(options.allServers);
  if (targets.empty()) { if (done) done(QString()); return false; }

@@ -12,6 +12,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/weak_ptr.h"
 
+#include <map>
+#include <tuple>
+
 namespace Main {
 class Session;
 } // namespace Main
@@ -153,6 +156,9 @@ private:
 			DocumentId,
 			std::unique_ptr<Ui::CustomEmoji::Instance>>,
 		kSizeCount> _instances;
+	std::map<
+		std::tuple<int, DocumentId, int>,
+		std::unique_ptr<Ui::CustomEmoji::Instance>> _sizedInstances;
 	std::array<
 		base::flat_map<
 			DocumentId,

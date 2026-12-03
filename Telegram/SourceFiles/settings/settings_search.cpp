@@ -406,27 +406,29 @@ not_null<Ui::SettingsButton*> Search::createEntryButton(
 	const auto controlId = entry.id;
 	const auto targetSection = entry.section;
 	const auto deeplink = entry.deeplink;
-	if (!deeplink.isEmpty() || targetSection || !controlId.isEmpty()) {
-		button->addClickHandler([=] {
-			bumpRecentEntry(controlId);
-			if (!deeplink.isEmpty()) {
-				Core::App().openLocalUrl(
-					deeplink,
-					QVariant::fromValue(ClickHandlerContext{
-						.sessionWindow = base::make_weak(controller()),
-					}));
-			} else {
-				if (!controlId.isEmpty()) {
-					controller()->setHighlightControlId(controlId);
-				}
-				showOtherMethod()(targetSection);
+	const auto canOpen = !deeplink.isEmpty() || targetSection || !controlId.isEmpty();
+	const auto open = [=] {
+		bumpRecentEntry(controlId);
+		if (!deeplink.isEmpty()) {
+			Core::App().openLocalUrl(
+				deeplink,
+				QVariant::fromValue(ClickHandlerContext{
+					.sessionWindow = base::make_weak(controller()),
+				}));
+		} else {
+			if (!controlId.isEmpty()) {
+				controller()->setHighlightControlId(controlId);
 			}
-		});
+			showOtherMethod()(targetSection);
+		}
+	};
+	if (canOpen) {
+		button->addClickHandler(open);
 	}
 	const auto copyLink = !deeplink.isEmpty()
 		? deeplink
 		: Core::DeepLinks::SettingsDeepLink(targetSection, controlId);
-	if (!copyLink.isEmpty() || !controlId.isEmpty()) {
+	if (canOpen || !copyLink.isEmpty()) {
 		base::install_event_filter(button, [=](not_null<QEvent*> e) {
 			if (e->type() != QEvent::ContextMenu) {
 				return base::EventFilterResult::Continue;
@@ -435,12 +437,18 @@ not_null<Ui::SettingsButton*> Search::createEntryButton(
 				&& ranges::contains(
 					controller()->session().recentSettingsSearches().list(),
 					controlId);
-			if (copyLink.isEmpty() && !inRecent) {
+			if (!canOpen && copyLink.isEmpty() && !inRecent) {
 				return base::EventFilterResult::Continue;
 			}
 			_contextMenu = base::make_unique_q<Ui::PopupMenu>(
 				button,
 				st::popupMenuWithIcons);
+			if (canOpen) {
+				_contextMenu->addAction(
+					tr::lng_info_work_open(tr::now),
+					open,
+					&st::menuIconSettings);
+			}
 			if (!copyLink.isEmpty()) {
 				_contextMenu->addAction(
 					tr::lng_context_copy_link(tr::now),

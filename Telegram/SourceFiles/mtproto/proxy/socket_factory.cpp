@@ -39,11 +39,7 @@ std::unique_ptr<AbstractSocket> CreateProxyAwareSocket(
 			mtproxyAttempt.use);
 	}
 	if (proxy.type == ProxyData::Type::Naive) {
-#ifdef NETGRAM_OPEN_TRANSPORT
-		return std::make_unique<TcpSocket>(runtime, thread, ToNetworkProxy(proxy), protocolForFiles);
-#else
 		return std::make_unique<Zsg::Naive::NaiveSocket>(runtime, thread, proxy);
-#endif
 	}
 	const auto networkProxy = ToNetworkProxy(proxy);
 	if (stealth.transport == ProxyTransport::Wss) {
