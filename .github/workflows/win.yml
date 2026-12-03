@@ -365,7 +365,7 @@ jobs:
           maximum-size: 32GB
           disk-root: 'D:'
 
-      - name: netgram build.
+      - name: Configure netgram.
         run: |
           cd %TBUILD%\%REPO_NAME%\Telegram
 
@@ -385,11 +385,15 @@ jobs:
           type %TBUILD%\netgram-configure.log
           if not "%RC%"=="0" exit /b 1
 
-          rem -k 0: все ошибки компиляции за один прогон, а не только первая.
-          cmake --build ..\out --config Release --parallel -- -k 0 > %TBUILD%\netgram-build.log 2>&1
-          set RC=%errorlevel%
-          type %TBUILD%\netgram-build.log
-          if not "%RC%"=="0" exit /b 1
+      - name: netgram build.
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          Set-Location "$env:TBUILD\$env:REPO_NAME"
+          # -k 0 сохраняет ошибки независимых задач в одном прогоне.
+          cmake --build out --config Release --parallel -- -k 0 2>&1 |
+            Tee-Object -FilePath "$env:TBUILD\netgram-build.log"
+          exit $LASTEXITCODE
 
       - name: Build errors.
         if: failure()
