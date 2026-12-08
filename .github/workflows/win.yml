@@ -78,6 +78,9 @@ jobs:
             'C:\Program Files (x86)\Android\android-sdk'
             'C:\hostedtoolcache\windows\CodeQL'
             'C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk'
+            'C:\hostedtoolcache\windows\Ruby'
+            'C:\hostedtoolcache\windows\go'
+            'C:\hostedtoolcache\windows\stack'
             'C:\ghcup'
           )
           foreach ($path in $unused) {
@@ -86,13 +89,21 @@ jobs:
             if ($resolved -ne $path) {
               throw "Unexpected tool directory: $path"
             }
+            $isLinked = $false
             for ($item = Get-Item -LiteralPath $resolved; $item; $item = $item.Parent) {
               if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                throw "Unexpected link in tool directory: $($item.FullName)"
+                Write-Host "Skipping linked tool directory: $($item.FullName)"
+                $isLinked = $true
+                break
               }
             }
+            if ($isLinked) { continue }
             Write-Host "Removing unused runner tools: $resolved"
-            Remove-Item -LiteralPath $resolved -Recurse -Force
+            try {
+              Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop
+            } catch {
+              Write-Warning "Could not remove $resolved ($($_.Exception.Message))"
+            }
           }
           Get-PSDrive -Name C,D | Select-Object Name, Used, Free | Format-Table
 
