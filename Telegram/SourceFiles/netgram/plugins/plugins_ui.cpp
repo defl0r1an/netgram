@@ -74,6 +74,7 @@
 #include "styles/style_info.h"
 
 #include <QtCore/QJsonArray>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QClipboard>
@@ -84,6 +85,13 @@
 #include <QtCore/QRegularExpression>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QJsonObject>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QTemporaryDir>
+#include <QtCore/QTemporaryFile>
+#include <QtNetwork/QNetworkAccessManager>
+#include <QtNetwork/QNetworkReply>
+#include <QtNetwork/QNetworkRequest>
+#include <openssl/pem.h>
 
 namespace Netgram::Plugins {
 namespace {
@@ -3691,6 +3699,201 @@ void ShowInstallBox(
 	});
 }
 
+namespace {
+
+constexpr auto kCatalogRoot =
+	"https://raw.githubusercontent.com/Kangel-Plugins/Plugins-Store/main/";
+constexpr auto kCatalogKey = "-----BEGIN PUBLIC KEY-----\n"
+	"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1sul8iqoFj4QVHIUTNAq\n"
+	"cPz+tsrq9bYx3L6SkSddsU8bnWd/2SpRBthtKyLZ4hZoE58veOSBEPk34vL8qrMU\n"
+	"rIfJ27l/Jdyr02Rkc0SiB4K6MHc8iT7s6QbzuW19/scAxxgPZ81kGlkyg7YrNoir\n"
+	"f7/gakye9onlVBas66FlkqSQjvH1C8fgtsJIZMD48lR3GE7AC/fB2UAkT7PgFrn5\n"
+	"0dqWFX7V0SlPraVx6VCLYltc7dfuyTMTz7V+kQbVWmCBGzgVMrYTwyST4B4twDTQ\n"
+	"nEa4pnNsHjq35dxlouOfcZETEFXZVESENe3APy7UWAAkUsPY8cNXUZlOxwBjYi6D\n"
+	"4QIDAQAB\n"
+	"-----END PUBLIC KEY-----\n";
+
+struct CatalogPlugin {
+	QString id;
+	QString name;
+	QString version;
+	QString extension;
+	QUrl url;
+	QByteArray hash;
+	QByteArray signature;
+};
+
+bool CatalogSignatureValid(const CatalogPlugin &item) {
+	const auto bio = std::unique_ptr<BIO, decltype(&BIO_free)>(
+		BIO_new_mem_buf(kCatalogKey, -1), &BIO_free);
+	const auto key = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>(
+		bio ? PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr) : nullptr,
+		&EVP_PKEY_free);
+	const auto ctx = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>(
+		EVP_MD_CTX_new(), &EVP_MD_CTX_free);
+	const auto text = (item.id + ':' + item.version + ':').toUtf8() + item.hash;
+	return key && ctx
+		&& EVP_DigestVerifyInit(ctx.get(), nullptr, EVP_sha256(), nullptr, key.get()) == 1
+		&& EVP_DigestVerify(ctx.get(),
+			reinterpret_cast<const unsigned char*>(item.signature.constData()),
+			item.signature.size(),
+			reinterpret_cast<const unsigned char*>(text.constData()),
+			text.size()) == 1;
+}
+
+void FetchCatalogFile(QUrl url, qsizetype limit, Fn<void(QByteArray)> done) {
+	static const auto network = new QNetworkAccessManager(QCoreApplication::instance());
+	auto request = QNetworkRequest(url);
+	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+		QNetworkRequest::ManualRedirectPolicy);
+	request.setTransferTimeout(15000);
+	const auto reply = network->get(request);
+	const auto data = std::make_shared<QByteArray>();
+	const auto read = [=] {
+		if (reply->bytesAvailable() > limit - data->size()) {
+			reply->abort();
+		} else {
+			data->append(reply->readAll());
+		}
+	};
+	QObject::connect(reply, &QNetworkReply::readyRead, reply, read);
+	QObject::connect(reply, &QNetworkReply::finished, reply, [=] {
+		reply->deleteLater();
+		if (reply->error() != QNetworkReply::NoError
+			|| reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200
+			|| reply->bytesAvailable() > limit - data->size()) {
+			done({});
+			return;
+		}
+		data->append(reply->readAll());
+		done(std::move(*data));
+	});
+}
+
+std::vector<CatalogPlugin> ParsePluginCatalog(const QByteArray &data) {
+	const auto object = QJsonDocument::fromJson(data).object();
+	const auto pathPrefix = QString::fromLatin1(kCatalogRoot) + u"Plugins/"_q;
+	static const auto hex = QRegularExpression(u"^[0-9a-f]{64}$"_q);
+	auto result = std::vector<CatalogPlugin>();
+	for (auto i = object.begin(); i != object.end(); ++i) {
+		const auto info = i.value().toObject();
+		const auto url = QUrl(info.value(u"url"_q).toString())
+			.adjusted(QUrl::NormalizePathSegments);
+		const auto extension = QFileInfo(url.fileName()).suffix().toLower();
+		const auto hash = info.value(u"hash"_q).toString().toLower();
+		if (!url.isValid() || url.hasQuery() || url.hasFragment()
+			|| !url.toString(QUrl::FullyEncoded).startsWith(pathPrefix)
+			|| (extension != u"plugin"_q && extension != u"elyx"_q && extension != u"eaf"_q)
+			|| !hex.match(hash).hasMatch()) {
+			continue;
+		}
+		const auto signature = QByteArray::fromBase64(info.value(u"signature"_q).toString().toLatin1());
+		const auto version = info.value(u"version"_q).toString();
+		if (signature.isEmpty() || version.isEmpty()) {
+			continue;
+		}
+		result.push_back({
+			.id = i.key(),
+			.name = info.value(u"name"_q).toString(i.key()),
+			.version = version,
+			.extension = extension,
+			.url = url,
+			.hash = hash.toLatin1(),
+			.signature = signature,
+		});
+	}
+	ranges::sort(result, [](const CatalogPlugin &a, const CatalogPlugin &b) {
+		return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+	});
+	return result;
+}
+
+void ShowPluginCatalog(not_null<Window::SessionController*> controller) {
+	const auto weak = base::make_weak(controller);
+	PwShowBox(controller, Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(tr::lng_netgram_kpm_title());
+		box->setMaxHeight(st::boxMaxListHeight);
+		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+		const auto search = box->addRow(object_ptr<Ui::InputField>(
+			box, st::defaultInputField, tr::lng_netgram_plugins_x_pw_search()),
+			st::boxRowPadding);
+		const auto list = box->addRow(object_ptr<Ui::VerticalLayout>(box));
+		list->add(object_ptr<Ui::FlatLabel>(
+			list, tr::lng_netgram_kpm_loading(), st::boxLabel), st::boxRowPadding);
+		const auto weakBox = base::make_weak(box.get());
+		FetchCatalogFile(QUrl(QString::fromLatin1(kCatalogRoot) + u"store.json"_q),
+			4 * 1024 * 1024, [=](QByteArray data) {
+			if (!weakBox.get()) {
+				return;
+			}
+			const auto entries = std::make_shared<std::vector<CatalogPlugin>>(
+				ParsePluginCatalog(data));
+			if (entries->empty()) {
+				list->clear();
+				list->add(object_ptr<Ui::FlatLabel>(
+					list, tr::lng_netgram_kpm_failed(), st::boxLabel), st::boxRowPadding);
+				return;
+			}
+			const auto downloading = std::make_shared<bool>(false);
+			const auto fill = [=] {
+				list->clear();
+				const auto query = search->getLastText().trimmed();
+				auto count = 0;
+				for (const auto &entry : *entries) {
+					if (!entry.name.contains(query, Qt::CaseInsensitive)
+						&& !entry.id.contains(query, Qt::CaseInsensitive)) {
+						continue;
+					}
+					auto button = list->add(object_ptr<Ui::SettingsButton>(list,
+						rpl::single(entry.name + u" · "_q + entry.version),
+						st::settingsButtonNoIcon));
+					button->setClickedCallback([=, item = entry] {
+						const auto strong = weak.get();
+						if (!strong || *downloading) {
+							return;
+						}
+						if (!CatalogSignatureValid(item)) {
+							strong->showToast(tr::lng_netgram_kpm_failed(tr::now));
+							return;
+						}
+						*downloading = true;
+						FetchCatalogFile(item.url, 16 * 1024 * 1024, [=](QByteArray bytes) {
+							*downloading = false;
+							const auto strong = weak.get();
+							if (!strong || !weakBox.get()) {
+								return;
+							}
+							if (bytes.isEmpty() || QCryptographicHash::hash(
+									bytes, QCryptographicHash::Sha256).toHex() != item.hash) {
+								strong->showToast(tr::lng_netgram_kpm_failed(tr::now));
+								return;
+							}
+							static const auto folder = QTemporaryDir();
+							auto file = QTemporaryFile(folder.filePath(u"plugin-XXXXXX."_q + item.extension));
+							if (!folder.isValid() || !file.open() || file.write(bytes) != bytes.size()
+								|| !file.flush()) {
+								strong->showToast(tr::lng_netgram_kpm_failed(tr::now));
+								return;
+							}
+							const auto path = file.fileName();
+							file.setAutoRemove(false);
+							file.close();
+							ShowInstallBox(strong, path, false);
+						});
+					});
+					if (++count == 60) {
+						break;
+					}
+				}
+			};
+			fill();
+			search->changes() | rpl::on_next(fill, search->lifetime());
+		});
+	}));
+}
+
+} // namespace
+
 void ChooseAndInstall(not_null<Window::SessionController*> controller) {
 	FileDialog::GetOpenPath(
 		Core::App().getFileDialogParent(),
@@ -6424,9 +6627,19 @@ void ShowPluginsWindow(not_null<Window::SessionController*> controller) {
 			tr::lng_netgram_plugins_x_pw_install(),
 			&st::menuIconDownload,
 			true);
+		const auto installMenu = install->lifetime().make_state<
+			base::unique_qptr<Ui::PopupMenu>>();
 		install->setClickedCallback([=] {
 			if (Netgram::Plugins::Started()) {
-				ChooseAndInstall(controller);
+				*installMenu = base::make_unique_q<Ui::PopupMenu>(
+					install, st::popupMenuWithIcons);
+				(*installMenu)->addAction(tr::lng_choose_file(tr::now), [=] {
+					ChooseAndInstall(controller);
+				}, &st::menuIconDownload);
+				(*installMenu)->addAction(tr::lng_netgram_kpm_title(tr::now), [=] {
+					ShowPluginCatalog(controller);
+				}, &st::menuIconSearch);
+				(*installMenu)->popup(QCursor::pos());
 			} else {
 				controller->showToast(
 					tr::lng_netgram_plugins_plugins_not_running(tr::now));

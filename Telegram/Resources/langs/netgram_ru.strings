@@ -1405,6 +1405,9 @@ ayu_* values are based on the upstream Russian translation.
 "lng_netgram_path_start" = "Проверить соединение";
 "lng_netgram_topic_hide" = "Скрыть тему на этом устройстве";
 "lng_netgram_topics_hidden" = "Скрытые темы";
+"lng_netgram_kpm_title" = "Каталог плагинов KPM";
+"lng_netgram_kpm_loading" = "Загружаем каталог…";
+"lng_netgram_kpm_failed" = "Не удалось загрузить каталог или проверить скачанный файл.";
 "lng_netgram_path_running" = "Проверка соединения…";
 "lng_netgram_path_failed" = "Не выбран поддерживаемый маршрут или не удалось сохранить отчёт.";
 "lng_netgram_path_saved" = "Проверка завершена или остановлена. Отчёт:";

@@ -10510,6 +10510,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_netgram_path_start" = "Check connection";
 "lng_netgram_topic_hide" = "Hide Topic on This Device";
 "lng_netgram_topics_hidden" = "Hidden Topics";
+"lng_netgram_kpm_title" = "KPM Plugin Catalog";
+"lng_netgram_kpm_loading" = "Loading the catalog…";
+"lng_netgram_kpm_failed" = "Could not load or verify the catalog download.";
 "lng_netgram_path_running" = "Checking connection…";
 "lng_netgram_path_failed" = "No supported route selected, or the report could not be saved.";
 "lng_netgram_path_saved" = "Check finished or stopped. Report:";
