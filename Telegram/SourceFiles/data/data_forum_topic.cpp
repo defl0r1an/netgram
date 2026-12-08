@@ -232,7 +232,8 @@ ForumTopic::ForumTopic(not_null<Forum*> forum, MsgId rootId)
 , _lastKnownServerMessageId(rootId)
 , _creatorId(creating() ? forum->session().userPeerId() : 0)
 , _creationDate(creating() ? base::unixtime::now() : 0)
-, _flags(creating() ? Flag::My : Flag()) {
+, _flags(creating() ? Flag::My : Flag())
+, _locallyHidden(forum->hiddenTopics().contains(rootId)) {
 	Thread::setMuted(owner().notifySettings().isMuted(this));
 
 	_sendActionPainter->setTopic(this);
@@ -735,9 +736,25 @@ int ForumTopic::fixedOnTopIndex() const {
 }
 
 bool ForumTopic::shouldBeInChatList() const {
-	return isPinnedDialog(FilterId())
+	return !_locallyHidden && (isPinnedDialog(FilterId())
 		|| !lastMessageKnown()
-		|| (lastMessage() != nullptr);
+		|| (lastMessage() != nullptr));
+}
+
+void ForumTopic::setLocallyHidden(bool hidden) {
+	if (_locallyHidden == hidden) {
+		return;
+	}
+	const auto was = chatListUnreadState();
+	_locallyHidden = hidden;
+	if (inChatList()) {
+		notifyUnreadStateChange(was);
+	}
+	if (hidden) {
+		updateChatListExistence();
+	} else {
+		updateChatListSortPosition();
+	}
 }
 
 HistoryItem *ForumTopic::lastMessage() const {
@@ -917,7 +934,7 @@ Dialogs::BadgesState ForumTopic::chatListBadgesState() const {
 		chatListUnreadState(),
 		Dialogs::CountInBadge::Messages,
 		Dialogs::IncludeInBadge::All);
-	if (!result.unread && _replies->inboxReadTillId() < 2) {
+	if (!_locallyHidden && !result.unread && _replies->inboxReadTillId() < 2) {
 		result.unread = (bot() || (channel() && channel()->amIn()))
 			&& (_lastKnownServerMessageId > history()->inboxReadTillId());
 		result.unreadMuted = muted();
@@ -929,6 +946,10 @@ Dialogs::UnreadState ForumTopic::unreadStateFor(
 		int count,
 		bool known) const {
 	auto result = Dialogs::UnreadState();
+	result.known = known;
+	if (_locallyHidden) {
+		return result;
+	}
 	const auto muted = this->muted();
 	result.messages = count;
 	result.chats = count ? 1 : 0;
@@ -937,7 +958,6 @@ Dialogs::UnreadState ForumTopic::unreadStateFor(
 	result.messagesMuted = muted ? result.messages : 0;
 	result.chatsMuted = muted ? result.chats : 0;
 	result.reactionsMuted = muted ? result.reactions : 0;
-	result.known = known;
 	return result;
 }
 

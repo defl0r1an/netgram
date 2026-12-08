@@ -339,6 +339,8 @@ private:
 	void addViewDiscussion();
 	void addDirectMessages();
 	void addToggleTopicClosed();
+	void addHideTopic();
+	void addHiddenTopics();
 	void addExportChat();
 	void addTranslate();
 	void addReport();
@@ -1882,6 +1884,7 @@ void Filler::fillChatsListActions() {
 	addNewMembers();
 	addBoostChat();
 	addVideoChat();
+	addHiddenTopics();
 	_addAction(PeerMenuCallback::Args{ .isSeparator = true });
 	addReport();
 	if (_peer->asChannel()->amIn()) {
@@ -1889,6 +1892,48 @@ void Filler::fillChatsListActions() {
 	} else {
 		addJoinChat();
 	}
+}
+
+void Filler::addHideTopic() {
+	if (!_topic || _topic->isGeneral() || _topic->creating()) {
+		return;
+	}
+	const auto weak = base::make_weak(_topic);
+	_addAction(tr::lng_netgram_topic_hide(tr::now), [=] {
+		if (const auto topic = weak.get()) {
+			topic->forum()->setTopicHidden(topic->rootId(), true);
+		}
+	}, &st::menuIconStealth);
+}
+
+void Filler::addHiddenTopics() {
+	const auto forum = _peer ? _peer->forum() : nullptr;
+	if (!forum || forum->hiddenTopics().empty()) {
+		return;
+	}
+	const auto weak = base::make_weak(forum);
+	_addAction(PeerMenuCallback::Args{
+		.text = tr::lng_netgram_topics_hidden(tr::now),
+		.handler = nullptr,
+		.icon = &st::menuIconStealth,
+		.fillSubmenu = [=](not_null<Ui::PopupMenu*> menu) {
+			const auto strong = weak.get();
+			if (!strong) {
+				return;
+			}
+			for (const auto id : strong->hiddenTopics()) {
+				const auto topic = strong->topicFor(id);
+				const auto title = topic
+					? topic->title()
+					: (u"#"_q + QString::number(id.bare));
+				menu->addAction(title, [=] {
+					if (const auto current = weak.get()) {
+						current->setTopicHidden(id, false);
+					}
+				}, &st::menuIconShowInChat);
+			}
+		},
+	});
 }
 
 void Filler::addVideoChat() {
@@ -1932,6 +1977,7 @@ void Filler::fillContextMenuActions() {
 	addToggleMuteSubmenu(false);
 	addToggleUnreadMark();
 	addToggleTopicClosed();
+	addHideTopic();
 	addToggleFolder();
 	if (const auto user = _peer->asUser()) {
 		if (!user->isContact()) {
@@ -1959,6 +2005,7 @@ void Filler::fillHistoryActions() {
 		_peer);
 	AyuUi::AddOpenChannelAction(_peer, _controller, _addAction);
 	addViewAsTopics();
+	addHiddenTopics();
 	addManageChat();
 	addStoryArchive();
 	addSupportInfo();
@@ -2025,6 +2072,8 @@ void Filler::fillRepliesActions() {
 	addCreatePoll();
 	addCreateTodoList();
 	addToggleTopicClosed();
+	addHideTopic();
+	addHiddenTopics();
 	addDeleteTopic();
 }
 

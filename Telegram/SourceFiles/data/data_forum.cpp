@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "lang/lang_keys.h"
 #include "core/application.h"
+#include "settings.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/fields/input_field.h"
 #include "storage/storage_facade.h"
@@ -34,6 +35,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "tgw/tgw_storage.h"
 #include "window/window_session_controller.h"
 #include "window/notifications_manager.h"
+
+#include <QtCore/QSettings>
 
 namespace Data {
 namespace {
@@ -43,6 +46,9 @@ constexpr auto kLoadedTopicsMinCount = 20;
 constexpr auto kTopicsPerPage = 500;
 constexpr auto kStalePerRequest = 100;
 constexpr auto kShowTopicNamesCount = 8;
+[[nodiscard]] QString HiddenTopicsPath() {
+	return cWorkingDir() + u"tdata/netgram-forum-topics.ini"_q;
+}
 // constexpr auto kGeneralColorId = 0xA9A9A9;
 
 } // namespace
@@ -52,6 +58,16 @@ Forum::Forum(not_null<History*> history)
 , _topicsList(&session(), {}, owner().maxPinnedChatsLimitValue(this)) {
 	Expects(_history->peer->isChannel()
 		|| _history->peer->isBot());
+
+	const auto hidden = QSettings(HiddenTopicsPath(), QSettings::IniFormat
+	).value(hiddenTopicsKey()).toStringList();
+	for (const auto &entry : hidden) {
+		bool ok = false;
+		const auto id = entry.toLongLong(&ok);
+		if (ok && id > 0) {
+			_hiddenTopics.emplace(MsgId(id));
+		}
+	}
 
 	if (_history->inChatList()) {
 		preloadTopics();
@@ -219,6 +235,9 @@ void Forum::requestTopics() {
 void Forum::applyTopicDeleted(MsgId rootId) {
 	Tgw::ClearTopicStorage(_history, rootId);
 	_topicsDeleted.emplace(rootId);
+	if (_hiddenTopics.remove(rootId)) {
+		saveHiddenTopics();
+	}
 
 	const auto i = _topics.find(rootId);
 	if (i == end(_topics)) {
@@ -263,6 +282,51 @@ void Forum::applyTopicDeleted(MsgId rootId) {
 	_history->setComposeStash(
 		Data::DraftKey::Local(rootId, PeerId()),
 		nullptr);
+}
+
+QString Forum::hiddenTopicsKey() const {
+	return u"%1/%2"_q.arg(session().uniqueId()).arg(peer()->id.value);
+}
+
+void Forum::saveHiddenTopics() const {
+	auto settings = QSettings(HiddenTopicsPath(), QSettings::IniFormat);
+	const auto key = hiddenTopicsKey();
+	if (_hiddenTopics.empty()) {
+		settings.remove(key);
+		return;
+	}
+	auto ids = QStringList();
+	for (const auto id : _hiddenTopics) {
+		ids.push_back(QString::number(id.bare));
+	}
+	settings.setValue(key, ids);
+}
+
+const base::flat_set<MsgId> &Forum::hiddenTopics() const {
+	return _hiddenTopics;
+}
+
+void Forum::setTopicHidden(MsgId rootId, bool hidden) {
+	if (_hiddenTopics.contains(rootId) == hidden) {
+		return;
+	}
+	const auto topic = topicFor(rootId);
+	if (hidden) {
+		if (!topic || topic->isGeneral() || topic->creating()) {
+			return;
+		}
+		_hiddenTopics.emplace(rootId);
+	} else {
+		_hiddenTopics.remove(rootId);
+	}
+	saveHiddenTopics();
+	if (topic) {
+		topic->setLocallyHidden(hidden);
+		reorderLastTopics();
+		_chatsListChanges.fire({});
+	} else {
+		requestTopic(rootId);
+	}
 }
 
 void Forum::reorderLastTopics() {
@@ -549,7 +613,7 @@ ForumTopic *Forum::applyTopicAdded(
 	raw->applyCreator(creatorId);
 	raw->applyCreationDate(date);
 	raw->applyIsMy(my);
-	if (!creating(rootId)) {
+	if (!creating(rootId) && !_hiddenTopics.contains(rootId)) {
 		raw->addToChatList(FilterId(), topicsList());
 		_chatsListChanges.fire({});
 		reorderLastTopics();

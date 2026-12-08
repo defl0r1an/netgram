@@ -42,11 +42,15 @@ class AlertDialogBuilder:
         self._view_height = -2
         self._context = context
 
-    def set_title(self, text):
+    def set_title(self, text=None, *, title=None):
+        if title is not None:
+            text = title
         self._title = str(text or "")
         return self
 
-    def set_message(self, text):
+    def set_message(self, text=None, *, message=None):
+        if message is not None:
+            text = message
         self._message = str(text or "")
         return self
 
@@ -102,7 +106,7 @@ class AlertDialogBuilder:
         self._view_height = height
         return self
 
-    def set_top_animation(self, res_id, size, auto_repeat, background_color):
+    def set_top_animation(self, res_id, size, auto_repeat, background_color, layer_colors=None):
         return self
 
     def set_top_animation_is_new(self, is_new):

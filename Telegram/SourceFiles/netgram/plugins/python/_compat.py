@@ -524,6 +524,7 @@ def _widget_shims():
             "Switch": android_views.Switch,
             "SeekBar": android_views.SeekBar,
             "ProgressBar": android_views.ProgressBar,
+            "View": android_views.View,
             "Toast": _Toast,
         },
         "android.view": {
@@ -553,6 +554,9 @@ def _widget_shims():
         },
         "org.telegram.ui.Components": {
             "LayoutHelper": android_views.LayoutHelper,
+        },
+        "org.telegram.ui": {
+            "Theme": android_views.Theme,
         },
         "org.telegram.ui.ActionBar": {
             "BottomSheet": android_views.BottomSheet,

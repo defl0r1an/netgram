@@ -70,6 +70,8 @@ public:
 	[[nodiscard]] ForumTopic *topicFor(MsgId rootId);
 	[[nodiscard]] ForumTopic *enforceTopicFor(MsgId rootId);
 	[[nodiscard]] bool topicDeleted(MsgId rootId) const;
+	[[nodiscard]] const base::flat_set<MsgId> &hiddenTopics() const;
+	void setTopicHidden(MsgId rootId, bool hidden);
 
 	[[nodiscard]] bool applyReceivedTopics(
 		const MTPmessages_ForumTopics &topics,
@@ -122,11 +124,14 @@ private:
 	void reorderLastTopics();
 	void requestSomeStale();
 	void finishTopicRequest(MsgId rootId);
+	[[nodiscard]] QString hiddenTopicsKey() const;
+	void saveHiddenTopics() const;
 
 	const not_null<History*> _history;
 
 	base::flat_map<MsgId, std::unique_ptr<ForumTopic>> _topics;
 	base::flat_set<MsgId> _topicsDeleted;
+	base::flat_set<MsgId> _hiddenTopics;
 	rpl::event_stream<not_null<ForumTopic*>> _topicDestroyed;
 	Dialogs::MainList _topicsList;
 

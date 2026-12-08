@@ -129,6 +129,7 @@ public:
 
 	int fixedOnTopIndex() const override;
 	bool shouldBeInChatList() const override;
+	void setLocallyHidden(bool hidden);
 	Dialogs::UnreadState chatListUnreadState() const override;
 	Dialogs::BadgesState chatListBadgesState() const override;
 	HistoryItem *chatListMessage() const override;
@@ -238,6 +239,7 @@ private:
 	int _titleVersion = 0;
 	int32 _colorId = 0;
 	mutable Flags _flags;
+	bool _locallyHidden = false;
 
 	std::unique_ptr<Ui::Text::CustomEmoji> _icon;
 	mutable QImage _defaultIcon; // on-demand

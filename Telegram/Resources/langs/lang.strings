@@ -10508,6 +10508,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_netgram_path_names" = "Include real host names in the report";
 "lng_netgram_path_all" = "Check all saved proxies (one at a time, may take minutes)";
 "lng_netgram_path_start" = "Check connection";
+"lng_netgram_topic_hide" = "Hide Topic on This Device";
+"lng_netgram_topics_hidden" = "Hidden Topics";
 "lng_netgram_path_running" = "Checking connection…";
 "lng_netgram_path_failed" = "No supported route selected, or the report could not be saved.";
 "lng_netgram_path_saved" = "Check finished or stopped. Report:";
