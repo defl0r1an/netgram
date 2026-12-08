@@ -3376,6 +3376,10 @@ void ShowInstallBoxResolved(
 			const auto info = Call(u"install"_q, QJsonObject{
 				{ u"path"_q, path },
 			}).toObject();
+			if (info.isEmpty()) {
+				controller->showToast(tr::lng_netgram_plugins_plugins_install_failed(tr::now));
+				return;
+			}
 			const auto window = controller;
 			const auto updated = exists;
 			box->closeBox();

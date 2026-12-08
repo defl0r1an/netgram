@@ -5,6 +5,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 import zipfile
 
 RUNTIME = Path(__file__).resolve().parents[1] / 'netgram/plugins/python'
@@ -65,6 +66,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(self.call('menu_list', type='message_context_menu'))
         self.call('set_enabled', id='test_echo', enabled=False)
         self.assertEqual(self.call('send_hook', peer=123, text='hello')['strategy'], 'default')
+
+    def test_bom_plugin_installs_and_update_keeps_it_disabled(self):
+        self.path.write_text(PLUGIN, encoding='utf-8-sig')
+        self.call('install', path=str(self.path))
+        self.assertEqual(self.call('send_hook', peer=123, text='hello')['text'], 'HELLO')
+        self.call('set_enabled', id='test_echo', enabled=False)
+        self.path.write_text(PLUGIN.replace('"1.0"', '"2.0"'), encoding='utf-8-sig')
+        info = self.call('install', path=str(self.path))
+        self.assertEqual(info['version'], '2.0')
+        self.assertFalse(info['enabled'])
+        self.assertEqual(self.call('send_hook', peer=123, text='hello')['strategy'], 'default')
+
+    def test_install_failure_keeps_running_plugin_and_file(self):
+        self.call('install', path=str(self.path))
+        target = self.root/'plugins'/'test_echo.plugin'
+        original = target.read_bytes()
+        self.path.write_text(PLUGIN.replace('"1.0"', '"2.0"'), encoding='utf-8')
+        with mock.patch.object(host.os, 'replace', side_effect=OSError('test write failure')):
+            response = json.loads(host.dispatch('install', json.dumps({'path': str(self.path)})))
+        self.assertFalse(response['ok'])
+        self.assertEqual(target.read_bytes(), original)
+        self.assertFalse(list(target.parent.glob('*.tmp')))
+        self.assertEqual(self.call('send_hook', peer=123, text='hello')['text'], 'HELLO')
 
     def test_safe_mode_prevents_execution_and_reenable(self):
         self.call('safe_mode', enabled=True)

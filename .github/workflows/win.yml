@@ -70,6 +70,32 @@ jobs:
         shell: cmd
 
     steps:
+      - name: Освободить диск Windows.
+        shell: pwsh
+        run: |
+          $unused = @(
+            'C:\Android\android-sdk'
+            'C:\Program Files (x86)\Android\android-sdk'
+            'C:\hostedtoolcache\windows\CodeQL'
+            'C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk'
+            'C:\ghcup'
+          )
+          foreach ($path in $unused) {
+            if (!(Test-Path -LiteralPath $path -PathType Container)) { continue }
+            $resolved = (Resolve-Path -LiteralPath $path).ProviderPath
+            if ($resolved -ne $path) {
+              throw "Unexpected tool directory: $path"
+            }
+            for ($item = Get-Item -LiteralPath $resolved; $item; $item = $item.Parent) {
+              if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Unexpected link in tool directory: $($item.FullName)"
+              }
+            }
+            Write-Host "Removing unused runner tools: $resolved"
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+          }
+          Get-PSDrive -Name C,D | Select-Object Name, Used, Free | Format-Table
+
       - name: Prepare directories.
         run: |
           mkdir %userprofile%\TBuild\Libraries
@@ -389,11 +415,14 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
+          Get-PSDrive -Name C,D | Select-Object Name, Used, Free | Format-Table
           Set-Location "$env:TBUILD\$env:REPO_NAME"
           # -k 0 сохраняет ошибки независимых задач в одном прогоне.
           cmake --build out --config Release --parallel -- -k 0 2>&1 |
             Tee-Object -FilePath "$env:TBUILD\netgram-build.log"
-          exit $LASTEXITCODE
+          $result = $LASTEXITCODE
+          Get-PSDrive -Name C,D | Select-Object Name, Used, Free | Format-Table
+          exit $result
 
       - name: Build errors.
         if: failure()

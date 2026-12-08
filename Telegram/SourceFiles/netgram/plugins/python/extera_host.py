@@ -1469,6 +1469,7 @@ def _view_progress(args):
 
 def _install(args):
     import shutil
+    import tempfile
     import capability_scan
     path = args["path"]
     meta = read_metadata(path)
@@ -1476,6 +1477,19 @@ def _install(args):
     import exd_elyx
     extension = exd_elyx.canonical_extension(path) if exd_elyx.is_elyx(path) else ".plugin"
     target = os.path.join(PLUGINS_DIR, meta["id"] + extension)
+    old = _records.get(meta["id"])
+    enabled = is_enabled(meta["id"]) if old else True
+    if os.path.abspath(path) != os.path.abspath(target):
+        with tempfile.NamedTemporaryFile(dir=PLUGINS_DIR, suffix=".tmp", delete=False) as output:
+            staged = output.name
+        try:
+            shutil.copyfile(path, staged)
+            os.replace(staged, target)
+        finally:
+            if os.path.exists(staged):
+                os.remove(staged)
+    if old:
+        _deactivate(old)
     for other in (".plugin", ".elyx", ".eaf"):
         stale = os.path.join(PLUGINS_DIR, meta["id"] + other)
         if other != extension and os.path.exists(stale):
@@ -1483,19 +1497,14 @@ def _install(args):
                 os.remove(stale)
             except OSError:
                 pass
-    old = _records.get(meta["id"])
-    if old:
-        _deactivate(old)
-    if os.path.abspath(path) != os.path.abspath(target):
-        shutil.copyfile(path, target)
     record = Record(target, meta)
     try:
         record.capabilities = capability_scan.scan(target)
     except Exception:
         record.capabilities = {}
     _records[record.id] = record
-    _set_enabled_state(record.id, True)
-    if not _safe_mode:
+    _set_enabled_state(record.id, enabled)
+    if enabled and not _safe_mode:
         _activate(record)
     return record.info()
 

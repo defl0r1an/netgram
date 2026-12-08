@@ -550,7 +550,7 @@ def _scan_archive(path: str) -> Dict[str, List[str]]:
                 continue
             if truncated:
                 _note_opaque(found, f"truncated source ({info.filename})")
-            _merge(found, _scan_source(raw.decode("utf-8", errors="replace")))
+            _merge(found, _scan_source(raw.decode("utf-8-sig", errors="replace")))
     return {perm: names for perm, names in found.items() if names}
 
 
@@ -566,7 +566,7 @@ def scan(path: str) -> Dict[str, List[str]]:
     raw = raw[:_MAX_SOURCE_BYTES]
     if _is_bytecode(path, raw):
         return {KEY_OBFUSCATION: ["compiled bytecode"]}
-    found = _scan_source(raw.decode("utf-8", errors="replace"))
+    found = _scan_source(raw.decode("utf-8-sig", errors="replace"))
     if truncated:
         _note_opaque(found, "truncated source")
     return found
@@ -586,10 +586,10 @@ def _read_text(path: str) -> str:
                 if info.filename.endswith(".py"):
                     with archive.open(info) as handle:
                         return handle.read(_MAX_SOURCE_BYTES).decode(
-                            "utf-8", errors="replace")
+                            "utf-8-sig", errors="replace")
         return ""
     with open(path, "rb") as handle:
-        return handle.read(_MAX_SOURCE_BYTES).decode("utf-8", errors="replace")
+        return handle.read(_MAX_SOURCE_BYTES).decode("utf-8-sig", errors="replace")
 
 
 def locations(path: str) -> Dict[str, dict]:
