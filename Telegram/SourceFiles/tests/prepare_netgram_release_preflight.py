@@ -1,0 +1,60 @@
+"""Install the disposable release scenario in the CI checkout."""
+
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def insert_once(text, anchor, insertion):
+    if text.count(anchor) != 1:
+        raise ValueError(f"Expected one preflight attachment point: {anchor!r}")
+    return text.replace(anchor, insertion)
+
+
+def main():
+    plugin_ui = ROOT / "netgram/plugins/plugins_ui.cpp"
+    text = plugin_ui.read_text(encoding="utf-8")
+    text = insert_once(
+        text,
+        "namespace Netgram::Plugins {",
+        '#include "test/test_widgets.h"\n\nnamespace Netgram::Plugins {',
+    )
+    text = insert_once(
+        text,
+        "\t\t*installButton = install;",
+        """		if (id == u"link_syntax_fixer"_q) {
+			Test::PublishLiveWidget(u"netgram-kpm-install"_q, install);
+		}
+		*installButton = install;""",
+    )
+    text = insert_once(
+        text,
+        "\t\t\tconst auto downloading = std::make_shared<bool>(false);",
+        """			search->setText(u"link_syntax_fixer"_q);
+			const auto downloading = std::make_shared<bool>(false);""",
+    )
+    text = insert_once(
+        text,
+        "\t\t\t\t\tbutton->setClickedCallback([=, item = entry] {",
+        """					if (entry.id == u"link_syntax_fixer"_q) {
+						Test::PublishLiveWidget(u"netgram-kpm-entry"_q, button);
+					}
+					button->setClickedCallback([=, item = entry] {""",
+    )
+    text = insert_once(
+        text,
+        "} // namespace Netgram::Plugins",
+        """void OpenCatalogForPreflight(not_null<Window::SessionController*> controller) {
+	ShowPluginCatalog(controller);
+}
+
+} // namespace Netgram::Plugins""",
+    )
+    plugin_ui.write_text(text, encoding="utf-8")
+    overlay = Path(__file__).with_name("netgram_release_preflight.cpp")
+    (ROOT / "test/test_scenario.cpp").write_bytes(overlay.read_bytes())
+
+
+if __name__ == "__main__":
+    main()

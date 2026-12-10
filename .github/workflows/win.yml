@@ -41,11 +41,17 @@ on:
       - 'Telegram/configure.sh'
       - 'Telegram/Telegram.plist'
   workflow_dispatch:
+    inputs:
+      release_preflight:
+        description: "Проверка каталога плагинов и восстановления тем"
+        required: false
+        type: boolean
+        default: false
 
 # Новый запуск ждет конца текущего, а не отменяет его: отмена посреди
 # сборки библиотек не сохранила бы кэш.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.release_preflight && 'preflight' || 'build' }}
   cancel-in-progress: false
 
 permissions:
@@ -320,6 +326,7 @@ jobs:
       # формату и скрываются в логе; при пустых или неверных секретах сборка
       # идет с тестовыми ключами tdesktop.
       - name: Telegram API.
+        if: inputs.release_preflight != true
         shell: bash
         env:
           NETGRAM_API_ID: ${{ secrets.TDESKTOP_API_ID }}
@@ -344,6 +351,7 @@ jobs:
       # NETGRAM_UPDATE_KEY. С ним собирается Packer и выпускается
       # подписанный пакет обновления; без него — только сам клиент.
       - name: Update signing key.
+        if: inputs.release_preflight != true
         shell: bash
         env:
           NETGRAM_UPDATE_KEY: ${{ secrets.NETGRAM_UPDATE_KEY }}
@@ -402,6 +410,16 @@ jobs:
           maximum-size: 32GB
           disk-root: 'D:'
 
+      - name: Подготовить сценарий проверки релиза.
+        if: inputs.release_preflight == true
+        shell: pwsh
+        run: |
+          Set-Location "$env:TBUILD\$env:REPO_NAME"
+          python Telegram/SourceFiles/tests/prepare_netgram_release_preflight.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "NETGRAM_API=-D TDESKTOP_API_TEST=ON" >> $env:GITHUB_ENV
+          "NETGRAM_PREFLIGHT_CMAKE=-D TDESKTOP_RELEASE_TEST_HARNESS=ON -D DESKTOP_APP_ENABLE_LTO=OFF" >> $env:GITHUB_ENV
+
       - name: Configure netgram.
         run: |
           cd %TBUILD%\%REPO_NAME%\Telegram
@@ -413,6 +431,7 @@ jobs:
           qt6 ^
           %NETGRAM_API% ^
           %NETGRAM_PACKER% ^
+          %NETGRAM_PREFLIGHT_CMAKE% ^
           -D NETGRAM_PYTHON_ROOT="%NETGRAM_PYTHON_ROOT%" ^
           -D CMAKE_CONFIGURATION_TYPES=Release ^
           -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
@@ -476,7 +495,41 @@ jobs:
             echo "::error title=Build errors $n::$msg"
           done
 
+      - name: Проверить установку KPM и восстановление темы.
+        if: inputs.release_preflight == true
+        shell: pwsh
+        run: |
+          $exe = "$env:TBUILD\$env:REPO_NAME\out\Release\netgram.exe"
+          $work = Join-Path $env:RUNNER_TEMP "netgram-release-preflight"
+          New-Item -ItemType Directory -Path $work
+          New-Item -ItemType File -Path "$work/testing"
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          foreach ($phase in @('hide-and-install', 'restore')) {
+            $env:NETGRAM_PREFLIGHT_PHASE = $phase
+            $env:TDESKTOP_TEST_EVIDENCE_DIR = Join-Path $work "evidence-$phase"
+            $process = Start-Process -FilePath $exe -WorkingDirectory $work -PassThru `
+              -WindowStyle Hidden -ArgumentList "-testagent -many -workdir `"$work`""
+            try {
+              if (!$process.WaitForExit(150000)) { throw "Timed out: $phase" }
+              $log = Get-Content "$env:TDESKTOP_TEST_EVIDENCE_DIR/test_log.txt" -Raw
+              Write-Output $log
+              if ($process.ExitCode -ne 0 -or $log -notmatch '(?m)^TEST_COMPLETE\s*$' -or
+                  $log -match 'TEST_RESULT: (FAIL|N/A):') { throw "Preflight failed: $phase" }
+              $expected = if ($phase -eq 'restore') {
+                @('topic still hidden after restart', 'topic restored')
+              } else {
+                @('topic hidden before restart', 'KPM installed via catalog')
+              }
+              foreach ($check in $expected) {
+                if (!$log.Contains("TEST_RESULT: PASS: $check")) { throw "Missing verification: $check" }
+              }
+            } finally {
+              if (!$process.HasExited) { Stop-Process -Id $process.Id }
+            }
+          }
+
       - name: Проверка отчёта диагностики.
+        if: inputs.release_preflight != true
         run: |
           cd %TBUILD%\%REPO_NAME%
           cmake --build out --config Release --target netgram_path_core_tests
@@ -485,6 +538,7 @@ jobs:
           if errorlevel 1 exit /b 1
 
       - name: Move artifact.
+        if: inputs.release_preflight != true
         run: |
           set OUT=%TBUILD%\%REPO_NAME%\out\Release
           mkdir artifact
@@ -501,6 +555,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         name: Upload artifact.
+        if: inputs.release_preflight != true
         with:
           name: netgram-win64-${{ github.sha }}
           path: artifact\
@@ -510,7 +565,7 @@ jobs:
       # (подписан ключом netgram) и current6 — карта версий, которую
       # обновлятор берет из releases/latest/download/current6.
       - name: Release files.
-        if: env.NETGRAM_PACKER != ''
+        if: inputs.release_preflight != true && env.NETGRAM_PACKER != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -549,7 +604,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         name: Upload release files.
-        if: env.NETGRAM_PACKER != ''
+        if: inputs.release_preflight != true && env.NETGRAM_PACKER != ''
         with:
           name: netgram-release-${{ github.sha }}
           path: release/
