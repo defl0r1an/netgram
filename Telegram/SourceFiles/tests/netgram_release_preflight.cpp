@@ -119,7 +119,7 @@ void SetupScenario(not_null<Runner*> runner) {
 		.then = [] {
 			Check(InstalledFixture().isEmpty(), u"KPM fixture initially absent"_q);
 			// Test installation without running code from a third-party plugin.
-			Netgram::Plugins::Call(u"safe_mode"_q, { { u"enabled"_q, true } });
+			(void)Netgram::Plugins::Call(u"safe_mode"_q, { { u"enabled"_q, true } });
 			Netgram::Plugins::OpenCatalogForPreflight(
 				Core::App().activePrimaryWindow()->sessionController());
 		},
@@ -130,6 +130,12 @@ void SetupScenario(not_null<Runner*> runner) {
 		[](QWidget *widget) { Click(widget); },
 		[](QWidget *widget) { return ReadButtonState(widget).usable(); },
 		45000);
+	runner->actOnWidget(
+		u"acknowledge catalog source warning"_q,
+		[] { return ReadLiveWidget(u"netgram-kpm-allow"_q).widget; },
+		[](QWidget *widget) { Click(widget); },
+		[](QWidget *widget) { return ReadButtonState(widget).usable(); },
+		65000);
 	runner->actOnWidget(
 		u"confirm KPM installation"_q,
 		[] { return ReadLiveWidget(u"netgram-kpm-install"_q).widget; },

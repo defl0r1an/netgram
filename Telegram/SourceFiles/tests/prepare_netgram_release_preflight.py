@@ -17,6 +17,13 @@ def main():
     text = plugin_ui.read_text(encoding="utf-8")
     text = insert_once(
         text,
+        "\t\t\tif (left <= 0) {\n\t\t\t\tstate->timer.cancel();",
+        """			if (left <= 0) {
+				Test::PublishLiveWidget(u"netgram-kpm-allow"_q, confirm);
+				state->timer.cancel();""",
+    )
+    text = insert_once(
+        text,
         "namespace Netgram::Plugins {",
         '#include "test/test_widgets.h"\n\nnamespace Netgram::Plugins {',
     )
