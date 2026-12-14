@@ -10,6 +10,7 @@
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
+#include "main/main_session_settings.h"
 #include "mtproto/config/mtproto_dc_options.h"
 #include "mtproto/instance/mtp_instance.h"
 #include "netgram/plugins/plugins.h"
