@@ -93,14 +93,19 @@ void SetupScenario(not_null<Runner*> runner) {
 			const auto topic = forum->applyTopicAdded(
 				kTopicId, u"Preflight topic"_q, 0, {}, session.userPeerId(), 1, true);
 			Expects(topic != nullptr);
+			const auto sibling = forum->applyTopicAdded(
+				MsgId(102), u"Visible topic"_q, 0, {}, session.userPeerId(), 1, true);
+			Expects(sibling != nullptr);
 			if (phase == u"hide-and-install"_q) {
 				Check(topic->inChatList(), u"fixture topic initially visible"_q);
 				forum->setTopicHidden(kTopicId, true);
 				Check(forum->hiddenTopics().contains(kTopicId)
 					&& !topic->inChatList(), u"topic hidden before restart"_q);
+				Check(sibling->inChatList(), u"other topic remains visible"_q);
 			} else {
 				Check(forum->hiddenTopics().contains(kTopicId)
 					&& !topic->inChatList(), u"topic still hidden after restart"_q);
+				Check(sibling->inChatList(), u"other topic visible after restart"_q);
 				forum->setTopicHidden(kTopicId, false);
 				Check(!forum->hiddenTopics().contains(kTopicId)
 					&& topic->inChatList(), u"topic restored"_q);

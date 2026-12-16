@@ -754,6 +754,9 @@ void ForumTopic::setLocallyHidden(bool hidden) {
 		updateChatListExistence();
 	} else {
 		updateChatListSortPosition();
+		if (inChatList()) {
+			updateChatListEntry();
+		}
 	}
 }
 

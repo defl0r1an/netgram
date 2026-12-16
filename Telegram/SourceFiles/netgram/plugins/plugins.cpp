@@ -9,6 +9,7 @@
 #include "api/api_common.h"
 #include "api/api_editing.h"
 #include "api/api_text_entities.h"
+#include "api/api_updates.h"
 #include "apiwrap.h"
 #include "base/call_delayed.h"
 #include "base/random.h"
@@ -18,6 +19,7 @@
 #include "core/file_utilities.h"
 #include "data/data_channel.h"
 #include "data/data_chat.h"
+#include "data/data_media_types.h"
 #include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -1939,9 +1941,11 @@ PyObject *NativeEditMessage(PyObject *self, PyObject *args) {
 			TextWithEntities{ textValue, ParseEntities(entitiesValue) },
 			{},
 			{},
-			nullptr,
-			nullptr,
-			false);
+			[](mtpRequestId) {},
+			[](const QString &error, mtpRequestId) {
+				LOG(("Plugins: edit message failed %1").arg(error));
+			},
+			item->media() && item->media()->hasSpoiler());
 	});
 	return Py_BuildValue("");
 }
@@ -1982,6 +1986,10 @@ public:
 			_data.size() * sizeof(mtpPrime));
 	}
 
+	[[nodiscard]] const QVector<mtpPrime> &primes() const {
+		return _data;
+	}
+
 	using ResponseType = tl::boxed<RawRequestBare>;
 
 private:
@@ -1990,6 +1998,32 @@ private:
 };
 
 using RawRequest = tl::boxed<RawRequestBare>;
+
+void ApplyRawUpdates(
+		not_null<Main::Session*> session,
+		const QVector<mtpPrime> &primes) {
+	if (primes.isEmpty()) {
+		return;
+	}
+	switch (mtpTypeId(primes.front())) {
+	case mtpc_updateShortSentMessage:
+		session->updates().getDifference();
+		return;
+	case mtpc_updatesTooLong:
+	case mtpc_updateShortMessage:
+	case mtpc_updateShortChatMessage:
+	case mtpc_updateShort:
+	case mtpc_updatesCombined:
+	case mtpc_updates: break;
+	default: return;
+	}
+	auto updates = MTPUpdates();
+	auto from = primes.constData();
+	const auto end = from + primes.size();
+	if (updates.read(from, end) && from == end) {
+		session->api().applyUpdates(updates);
+	}
+}
 
 PyObject *NativeSendRawRequest(PyObject *self, PyObject *args) {
 	const char *encoded = nullptr;
@@ -2020,6 +2054,7 @@ PyObject *NativeSendRawRequest(PyObject *self, PyObject *args) {
 	const auto id = session->api().request(
 		RawRequest(RawRequestBare(std::move(primes)))
 	).done([=](const RawRequest &result) {
+		ApplyRawUpdates(session, result.primes());
 		Call(u"request_callback"_q, QJsonObject{
 			{ u"id"_q, callback },
 			{ u"raw"_q, QString::fromLatin1(result.bytes().toBase64()) },
