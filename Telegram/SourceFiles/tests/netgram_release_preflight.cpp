@@ -43,6 +43,12 @@ void CreateFixtureSession() {
 		domain.addActivated(MTP::Environment::Test);
 	}
 	auto &account = domain.active();
+	// This disposable Test DC user has no server authorization. A rejected
+	// background sync must not log it out mid-test and destroy its windows.
+	Expects(account.mtp().environment() == MTP::Environment::Test);
+	account.mtp().setGlobalFailHandler([](const MTP::Error &, const MTP::Response &) {
+		Step(u"fixture: test DC rejected synthetic session"_q);
+	});
 	if (account.sessionExists()) {
 		Expects(account.session().userId() == UserId(9000000000000LL));
 		return;

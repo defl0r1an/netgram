@@ -54,12 +54,16 @@ def main():
         text,
         "} // namespace Netgram::Plugins",
         """void OpenCatalogForPreflight(not_null<Window::SessionController*> controller) {
-	ShowPluginsWindow(controller);
-	crl::on_main(controller, [=] {
-		Expects(!PwShowOverride.expired());
-		Test::Step(u"opened plugin manager"_q);
-		ShowPluginCatalog(controller);
-	});
+	// Give the actual catalog its own offscreen plugin layer stack. Startup
+	// dialogs in the main window must not tear down the consent timer.
+	const auto root = controller->lifetime().make_state<Ui::RpWidget>();
+	root->resize(1200, 900);
+	root->show();
+	const auto layers = root->lifetime().make_state<Ui::LayerManager>(root);
+	PwShowOverride = layers->uiShow();
+	root->lifetime().add([] { PwShowOverride.reset(); });
+	Test::Step(u"opened isolated plugin layers"_q);
+	ShowPluginCatalog(controller);
 }
 
 } // namespace Netgram::Plugins""",
