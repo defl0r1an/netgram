@@ -465,6 +465,10 @@ void Gif::radialAnimationCallback(crl::time now) const {
 
 void Gif::unloadHeavyPart() {
 	_gif.reset();
+	if (!_thumb.isNull()) {
+		_thumb = QImage();
+	}
+	_thumbGood = false;
 	_dataMedia = nullptr;
 }
 
@@ -565,6 +569,8 @@ void Sticker::ensureDataMediaCreated(not_null<DocumentData*> document) const {
 }
 
 void Sticker::unloadHeavyPart() {
+	_thumb = QPixmap();
+	_thumbLoaded = false;
 	_dataMedia = nullptr;
 	_lifetime.destroy();
 	_lottie = nullptr;

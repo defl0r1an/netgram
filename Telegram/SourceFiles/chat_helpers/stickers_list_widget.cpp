@@ -2035,7 +2035,7 @@ void StickersListWidget::syncVisibleAnimations() {
 		auto &set = shownSets()[info.section];
 		if (retentionBottom <= info.rowsTop
 			|| retentionTop >= info.rowsBottom) {
-			clearHeavyIn(set, false);
+			clearHeavyIn(set);
 			return true;
 		}
 		clearHeavyOutsideRetentionIn(info, retentionTop, retentionBottom);
@@ -2063,13 +2063,16 @@ void StickersListWidget::checkVisibleLottie() {
 	}
 	const auto visibleTop = getVisibleTop();
 	const auto visibleBottom = getVisibleBottom();
-	const auto destroyAfterDistance = (visibleBottom - visibleTop) * 2;
-	const auto destroyAbove = visibleTop - destroyAfterDistance;
-	const auto destroyBelow = visibleBottom + destroyAfterDistance;
+	const auto destroyAbove = animationScheduler().retentionTop(
+		visibleTop,
+		visibleBottom);
+	const auto destroyBelow = animationScheduler().retentionBottom(
+		visibleTop,
+		visibleBottom);
 	enumerateSections([&](const SectionInfo &info) {
 		if (destroyBelow <= info.rowsTop
 			|| destroyAbove >= info.rowsBottom) {
-			clearHeavyIn(shownSets()[info.section], false);
+			clearHeavyIn(shownSets()[info.section]);
 		} else if ((visibleTop > info.rowsTop && visibleTop < info.rowsBottom)
 			|| (visibleBottom > info.rowsTop
 				&& visibleBottom < info.rowsBottom)) {
@@ -2083,7 +2086,7 @@ void StickersListWidget::clearHeavyIn(Set &set, bool clearSavedFrames) {
 	const auto player = base::take(set.lottiePlayer);
 	const auto lifetime = base::take(set.lottieLifetime);
 	for (auto &sticker : set.stickers) {
-		if (clearSavedFrames) {
+		if (clearSavedFrames && !sticker.savedFrame.isNull()) {
 			sticker.savedFrame = QImage();
 			sticker.savedFrameFor = QSize();
 		}
@@ -2150,6 +2153,10 @@ void StickersListWidget::clearHeavyOutsideRetentionIn(
 					break;
 				}
 				auto &sticker = set.stickers[index];
+				if (!sticker.savedFrame.isNull()) {
+					sticker.savedFrame = QImage();
+					sticker.savedFrameFor = QSize();
+				}
 				sticker.webm = nullptr;
 				if (sticker.lottie && set.lottiePlayer) {
 					set.lottiePlayer->remove(sticker.lottie);
@@ -3373,10 +3380,10 @@ void StickersListWidget::setSection(Section section) {
 
 void StickersListWidget::clearHeavyData() {
 	for (auto &set : shownSets()) {
-		clearHeavyIn(set, false);
+		clearHeavyIn(set);
 	}
 	for (auto &set : _searchShortcutSets) {
-		clearHeavyIn(set, false);
+		clearHeavyIn(set);
 	}
 }
 

@@ -123,14 +123,22 @@ def test_sticker_animation_work_is_outside_paint():
     assert "updateSet(info)" not in callback
 
 
-def main() -> None:
-    test_scheduler_api_and_build_registration()
-    test_tabbed_selector_owns_active_animation_gate()
-    test_inline_layout_items_expose_animation_lifecycle()
-    test_gif_animation_work_is_outside_paint()
-    test_gif_picker_uses_visible_range_and_dirty_rects()
-    test_sticker_animation_work_is_outside_paint()
+def test_offscreen_preview_memory_is_released():
+    picker = read("SourceFiles/chat_helpers/stickers_list_widget.cpp")
+    rows = function_body(picker, "void StickersListWidget::clearHeavyOutsideRetentionIn(")
+    assert "sticker.savedFrame = QImage();" in rows
+    assert "sticker.savedFrameFor = QSize();" in rows
+    hidden = function_body(picker, "void StickersListWidget::clearHeavyData()")
+    assert "clearHeavyIn(set, false)" not in hidden
+    assert "clearHeavyIn(set);" in hidden
+    inline = read("SourceFiles/inline_bots/inline_bot_layout_internal.cpp")
+    gif = function_body(inline, "void Gif::unloadHeavyPart()")
+    assert "_thumb = QImage();" in gif and "_thumbGood = false;" in gif
+    sticker = function_body(inline, "void Sticker::unloadHeavyPart()")
+    assert "_thumb = QPixmap();" in sticker and "_thumbLoaded = false;" in sticker
 
 
 if __name__ == "__main__":
-    main()
+    for name, value in list(globals().items()):
+        if name.startswith("test_") and callable(value):
+            value()

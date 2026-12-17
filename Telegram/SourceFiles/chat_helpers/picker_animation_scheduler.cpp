@@ -46,14 +46,14 @@ int PickerAnimationScheduler::retentionTop(
 		int visibleTop,
 		int visibleBottom) const {
 	const auto height = std::max(visibleBottom - visibleTop, 0);
-	return visibleTop - 2 * height;
+	return visibleTop - height;
 }
 
 int PickerAnimationScheduler::retentionBottom(
 		int visibleTop,
 		int visibleBottom) const {
 	const auto height = std::max(visibleBottom - visibleTop, 0);
-	return visibleBottom + 2 * height;
+	return visibleBottom + height;
 }
 
 PickerAnimationLease PickerAnimationScheduler::requestLease(
