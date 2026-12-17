@@ -753,7 +753,13 @@ void ForumTopic::setLocallyHidden(bool hidden) {
 	if (hidden) {
 		updateChatListExistence();
 	} else {
-		updateChatListSortPosition();
+		// A topic loaded while hidden can still be waiting for its last message.
+		// Use its creation date until the actual message date is available.
+		if (!chatListTimeId() && !lastMessageKnown() && creationDate()) {
+			setChatListTimeId(creationDate());
+		} else {
+			updateChatListSortPosition();
+		}
 		if (inChatList()) {
 			updateChatListEntry();
 		}

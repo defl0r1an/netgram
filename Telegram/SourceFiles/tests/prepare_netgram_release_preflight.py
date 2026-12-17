@@ -19,6 +19,7 @@ def main():
         text,
         "\t\t\tif (left <= 0) {\n\t\t\t\tstate->timer.cancel();",
         """			if (left <= 0) {
+				Test::Step(u"KPM: warning countdown complete"_q);
 				Test::PublishLiveWidget(u"netgram-kpm-allow"_q, confirm);
 				state->timer.cancel();""",
     )
@@ -53,10 +54,22 @@ def main():
         text,
         "} // namespace Netgram::Plugins",
         """void OpenCatalogForPreflight(not_null<Window::SessionController*> controller) {
-	ShowPluginCatalog(controller);
+	ShowPluginsWindow(controller);
+	crl::on_main(controller, [=] {
+		Expects(!PwShowOverride.expired());
+		Test::Step(u"opened plugin manager"_q);
+		ShowPluginCatalog(controller);
+	});
 }
 
 } // namespace Netgram::Plugins""",
+    )
+    text = insert_once(
+        text,
+        "state->timer.callEach(1000);",
+        """Test::Step(u"KPM: warning countdown started"_q);
+		box->lifetime().add([] { Test::Step(u"KPM: warning destroyed"_q); });
+		state->timer.callEach(1000);""",
     )
     for anchor, stage in [
         ("if (!CatalogSignatureValid(item)) {", "catalog button activated"),
