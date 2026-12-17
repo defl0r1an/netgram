@@ -2,6 +2,9 @@
 #include "test/test_runner.h"
 #include "test/test_log.h"
 #include "test/test_widgets.h"
+#include "ui/abstract_button.h"
+#include <QtCore/QFile>
+#include <QtCore/QCryptographicHash>
 #include "core/application.h"
 #include "data/data_channel.h"
 #include "data/data_forum.h"
@@ -17,6 +20,7 @@
 #include "window/window_controller.h"
 
 namespace Netgram::Plugins {
+QByteArray CatalogHashForPreflight();
 void OpenCatalogForPreflight(not_null<Window::SessionController*> controller);
 } // namespace Netgram::Plugins
 
@@ -24,6 +28,13 @@ namespace Test {
 namespace {
 
 constexpr auto kTopicId = MsgId(101);
+
+void ActivateButton(QWidget *widget) {
+	// Offscreen Qt has no real pointer. Invoke the same enabled button callback.
+	const auto button = dynamic_cast<Ui::AbstractButton*>(widget);
+	Expects(button && ReadButtonState(widget).usable());
+	button->clicked(Qt::NoModifier, Qt::LeftButton);
+}
 
 void CreateFixtureSession() {
 	auto &domain = Core::App().domain();
@@ -78,7 +89,7 @@ void SetupScenario(not_null<Runner*> runner) {
 	runner->add({
 		.name = u"fixture session"_q,
 		.run = [=] {
-			Expects(phase == u"hide-and-install"_q || phase == u"restore"_q);
+			Expects(phase == u"hide"_q || phase == u"restore-and-install"_q);
 			CreateFixtureSession();
 		},
 	});
@@ -96,7 +107,7 @@ void SetupScenario(not_null<Runner*> runner) {
 			const auto sibling = forum->applyTopicAdded(
 				MsgId(102), u"Visible topic"_q, 0, {}, session.userPeerId(), 1, true);
 			Expects(sibling != nullptr);
-			if (phase == u"hide-and-install"_q) {
+			if (phase == u"hide"_q) {
 				Check(topic->inChatList(), u"fixture topic initially visible"_q);
 				forum->setTopicHidden(kTopicId, true);
 				Check(forum->hiddenTopics().contains(kTopicId)
@@ -112,7 +123,7 @@ void SetupScenario(not_null<Runner*> runner) {
 			}
 		},
 	});
-	if (phase == u"restore"_q) {
+	if (phase == u"hide"_q) {
 		return;
 	}
 	runner->add({
@@ -133,19 +144,19 @@ void SetupScenario(not_null<Runner*> runner) {
 	runner->actOnWidget(
 		u"choose signed KPM entry"_q,
 		[] { return ReadLiveWidget(u"netgram-kpm-entry"_q).widget; },
-		[](QWidget *widget) { Click(widget); },
+		[](QWidget *widget) { ActivateButton(widget); },
 		[](QWidget *widget) { return ReadButtonState(widget).usable(); },
 		45000);
 	runner->actOnWidget(
 		u"acknowledge catalog source warning"_q,
 		[] { return ReadLiveWidget(u"netgram-kpm-allow"_q).widget; },
-		[](QWidget *widget) { Click(widget); },
+		[](QWidget *widget) { ActivateButton(widget); },
 		[](QWidget *widget) { return ReadButtonState(widget).usable(); },
 		65000);
 	runner->actOnWidget(
 		u"confirm KPM installation"_q,
 		[] { return ReadLiveWidget(u"netgram-kpm-install"_q).widget; },
-		[](QWidget *widget) { Click(widget); },
+		[](QWidget *widget) { ActivateButton(widget); },
 		[](QWidget *widget) { return ReadButtonState(widget).usable(); },
 		45000);
 	runner->add({
@@ -153,6 +164,15 @@ void SetupScenario(not_null<Runner*> runner) {
 		.until = [] { return !InstalledFixture().isEmpty(); },
 		.then = [] {
 			const auto record = InstalledFixture();
+			auto installed = QFile(record.value(u"path"_q).toString());
+			const auto expected = Netgram::Plugins::CatalogHashForPreflight();
+			Check(expected.size() == 64 && installed.open(QIODevice::ReadOnly)
+				&& QCryptographicHash::hash(installed.readAll(),
+					QCryptographicHash::Sha256).toHex() == expected,
+				u"installed file matches signed KPM hash"_q);
+			Check(record.value(u"safe_mode"_q).toBool()
+				&& !record.value(u"loaded"_q).toBool(),
+				u"plugin not executed"_q);
 			Check(record.value(u"error"_q).toString().isEmpty()
 				&& !record.value(u"version"_q).toString().isEmpty(),
 				u"KPM installed via catalog"_q);

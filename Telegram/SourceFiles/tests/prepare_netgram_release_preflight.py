@@ -25,7 +25,7 @@ def main():
     text = insert_once(
         text,
         "namespace Netgram::Plugins {",
-        '#include "test/test_widgets.h"\n\nnamespace Netgram::Plugins {',
+        '#include "test/test_widgets.h"\n#include "test/test_log.h"\n\nnamespace Netgram::Plugins {\nstatic QByteArray PreflightHash;\nQByteArray CatalogHashForPreflight() { return PreflightHash; }',
     )
     text = insert_once(
         text,
@@ -58,6 +58,19 @@ def main():
 
 } // namespace Netgram::Plugins""",
     )
+    for anchor, stage in [
+        ("if (!CatalogSignatureValid(item)) {", "catalog button activated"),
+        ("*downloading = true;", "signature verified"),
+        ("*downloading = false;", "download completed"),
+        ("ShowInstallBox(strong, path, false);", "file verified and saved"),
+        ("ShowUnknownSourcesWarning(strong, [=](bool allowed) {", "warning requested"),
+        ("state->confirmed = true;", "warning accepted"),
+        ("if (install->isDisabled()) {", "install button activated"),
+    ]:
+        trace = f'Test::Step(u"KPM: {stage}"_q);\n'
+        if stage == "file verified and saved":
+            trace += "PreflightHash = item.hash;\n"
+        text = insert_once(text, anchor, trace + anchor)
     plugin_ui.write_text(text, encoding="utf-8")
     overlay = Path(__file__).with_name("netgram_release_preflight.cpp")
     (ROOT / "test/test_scenario.cpp").write_bytes(overlay.read_bytes())
