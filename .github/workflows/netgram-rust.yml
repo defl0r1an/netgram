@@ -1,0 +1,33 @@
+name: Netgram Rust Windows
+on:
+  push:
+    branches: [rust-preview]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - name: Сборка клиента с авторизацией Telegram
+        env:
+          GLASSGRAM_API_ID: ${{ secrets.TDESKTOP_API_ID }}
+          GLASSGRAM_API_HASH: ${{ secrets.TDESKTOP_API_HASH }}
+        run: cargo build --locked --release --features no-key-screen
+      - name: Подготовка файла
+        run: |
+          Copy-Item target/release/glassgram.exe NetgramRust.exe
+          (Get-FileHash NetgramRust.exe -Algorithm SHA256).Hash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetgramRust-Windows-x64
+          path: NetgramRust.exe
+          retention-days: 7
+          if-no-files-found: error
