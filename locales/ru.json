@@ -137,5 +137,12 @@
   "Translate": "Перевести",
   "Download": "Скачать",
   "1. Open Telegram on your phone\n2. Settings → Devices\n3. “Link Desktop Device” and point the camera at the code": "1. Откройте Telegram на телефоне.\n2. Перейдите в «Настройки» → «Устройства».\n3. Нажмите «Подключить устройство» и наведите камеру на код.",
-  "Select a chat on the left": "Выберите чат слева"
+  "Select a chat on the left": "Выберите чат слева",
+  "Actions": "Действия",
+  "Search sets": "Поиск наборов",
+  "My sets": "Мои наборы",
+  "Saved GIFs": "Сохранённые GIF",
+  "Chat info": "Информация о чате",
+  "No stickers installed": "Нет установленных стикеров",
+  "typing…": "печатает…"
 }

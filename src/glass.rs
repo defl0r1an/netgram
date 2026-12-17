@@ -95,14 +95,14 @@ pub fn ink_dim() -> Color32 {
     match (is_light(), contrast()) {
         (true, false) => Color32::from_rgb(88, 96, 126),
         (true, true) => Color32::from_rgb(48, 54, 82),
-        (false, false) => Color32::from_rgb(178, 186, 214),
+        (false, false) => Color32::from_rgb(189, 188, 193),
         (false, true) => Color32::from_rgb(218, 223, 242),
     }
 }
 
 /// Tone of dense panels (input field, menus, chips).
 pub fn chrome() -> Color32 {
-    if is_light() { Color32::from_rgb(250, 251, 255) } else { Color32::from_rgb(23, 33, 43) }
+    if is_light() { Color32::from_rgb(250, 251, 255) } else { Color32::from_rgb(13, 13, 16) }
 }
 
 /// Subtle highlight (hover, placeholders): light on dark, dark on light.
@@ -113,7 +113,7 @@ pub fn veil(alpha: u8) -> Color32 {
 
 /// Tone and density of incoming bubbles.
 pub fn bubble_in() -> (Color32, u8) {
-    if is_light() { (Color32::WHITE, 190) } else { (Color32::from_rgb(200, 210, 255), 28) }
+    if is_light() { (Color32::WHITE, 190) } else { (Color32::from_rgb(10, 10, 12), 255) }
 }
 
 /// Density of the accent tone of outgoing bubbles.

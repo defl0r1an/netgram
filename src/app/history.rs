@@ -3,7 +3,7 @@
 use super::*;
 
 fn sticker_layout(mut chat: Rect, open: bool) -> (Rect, Option<Rect>) {
-    const WIDTH: f32 = 360.0;
+    const WIDTH: f32 = 366.0;
     if !open || chat.width() < layout::CHAT_MIN_W + GAP + WIDTH {
         return (chat, None);
     }
@@ -433,17 +433,30 @@ impl App {
             }
         } else {
             // A narrow window shows the chat alone: the back arrow returns to the list.
-            let lead = if self.back_to_list(ui, header) { layout::BACK_W } else { 0.0 };
-            let tex = self.textures.get(&ImgKey::Avatar(peer));
-            glass::avatar(&p, pos2(header.left() + 34.0 + lead, header.center().y), 21.0, &chat.title, peer.bot_api_dialog_id_unchecked(), kind_icon(chat.kind), tex);
+            self.back_to_list(ui, header);
         }
         let lead = if topic.is_none() && self.layout.narrow { layout::BACK_W } else { 0.0 };
-        let search_btn = Rect::from_center_size(pos2(header.right() - 32.0, header.center().y), vec2(38.0, 38.0));
+        let menu = Rect::from_center_size(pos2(header.right() - 24.0, header.center().y), vec2(36.0, 38.0));
+        let info = menu.translate(vec2(-42.0, 0.0));
+        let search_btn = info.translate(vec2(-42.0, 0.0));
+        let more = ui.interact(menu, ui.scope_id().with("chat-actions"), Sense::click());
+        more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, l!("Дії", "Actions")));
+        for dy in [-6.0, 0.0, 6.0] {
+            p.circle_filled(menu.center() + vec2(0.0, dy), 1.8, if more.hovered() { ACCENT } else { ink() });
+        }
+        egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+            if let Some(action) = super::chat_menu(ui, chat) {
+                self.apply_chat(peer, action);
+            }
+        });
+        if glass::icon_button(ui, info, "chat-info", Icon::Info, self.info.is_some(), true).on_hover_text(l!("Інформація про чат", "Chat info")).clicked() {
+            if self.info.is_some() { self.info = None; } else { self.open_info(peer); }
+        }
         let searching = self.chat_search.is_some();
         if glass::icon_button(ui, search_btn, "chat-search", Icon::Search, searching, true).on_hover_text(l!("Пошук у чаті", "Search in chat")).clicked() {
             self.chat_search = if searching { None } else { Some(Search::default()) };
         }
-        let text_x = header.left() + 66.0 + lead;
+        let text_x = header.left() + if topic.is_some() { 62.0 } else { 18.0 + lead };
         if self.chat_search.is_none() {
             // Click on the title opens chat info, as in Telegram Desktop.
             let left = if topic.is_some() { header.left() + 60.0 } else { header.left() + 8.0 + lead };
@@ -508,7 +521,8 @@ impl App {
                     ChatKind::Saved => (l!("ваші нотатки", "your notes").to_owned(), ink_dim()),
                 },
             };
-            p.text(pos2(text_x, header.center().y + 11.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.5), color);
+            let subtitle = elided(ui, &sub, 14.0, color, title_w);
+            p.galley(pos2(text_x, header.center().y + 3.0), subtitle, color);
         }
 
         header

@@ -1898,7 +1898,7 @@ fn chat_row(
     let sel = ui.ctx().animate_bool(resp.id.with("sel"), selected);
     let p = ui.painter();
     if sel > 0.0 {
-        glass::glass(p, rect, Glass::tinted(0.0, ACCENT, (sel * 145.0) as u8));
+        p.rect_filled(rect, 0.0, if glass::is_light() { rgba(ACCENT, (sel * 85.0) as u8) } else { rgba(Color32::from_rgb(116, 5, 10), (sel * 255.0) as u8) });
     } else if hover > 0.0 {
         p.rect_filled(rect, 0.0, glass::veil((hover * 14.0) as u8));
     }
@@ -1949,7 +1949,7 @@ fn chat_row(
         let bw = (g.size().x + 14.0).max(22.0);
         let b = Rect::from_min_size(pos2(rect.right() - 12.0 - bw, mid + below - 2.0), vec2(bw, 22.0));
         // As in Telegram: muted chats have a grey counter.
-        let (tint, alpha) = if chat.muted { (Color32::from_rgb(150, 158, 190), 120) } else { (ACCENT, 230) };
+        let (tint, alpha) = if chat.muted { (Color32::from_rgb(150, 158, 190), 120) } else { (if glass::is_light() { ACCENT } else { Color32::from_rgb(180, 22, 32) }, 230) };
         glass::glass(p, b, Glass::tinted(11.0, tint, alpha));
         p.galley(b.center() - g.size() / 2.0, g, Color32::WHITE);
         bw + 8.0

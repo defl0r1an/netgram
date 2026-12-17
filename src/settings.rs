@@ -22,7 +22,7 @@ impl Density {
     pub fn row_h(self) -> f32 {
         match self {
             Density::Compact => 52.0,
-            Density::Standard => 66.0,
+            Density::Standard => 74.0,
             Density::Large => 76.0,
         }
     }
@@ -30,7 +30,7 @@ impl Density {
     pub fn avatar_r(self) -> f32 {
         match self {
             Density::Compact => 19.0,
-            Density::Standard => 24.0,
+            Density::Standard => 27.0,
             Density::Large => 28.0,
         }
     }
@@ -39,7 +39,7 @@ impl Density {
     pub fn lines(self) -> (f32, f32) {
         match self {
             Density::Compact => (19.0, 1.0),
-            Density::Standard => (21.0, 3.0),
+            Density::Standard => (23.0, 4.0),
             Density::Large => (23.0, 5.0),
         }
     }
@@ -176,7 +176,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: Theme::System, lang: crate::i18n::Lang::System, scale: 1.0, notifications: true, sound: true, autoplay: false, proxy: String::new(), proxies: Vec::new(), passcode: String::new(), lock_minutes: 0, camera: String::new(), folders_side: true, text_size: 15.0, ctrl_enter: false, loop_stickers: true, suggest_stickers: true, density: Density::Standard, cache_limit_gb: 0, autodl: AutoDownload::default(), reduce_transparency: true, increase_contrast: false, reduce_motion: true, wallpaper: crate::wallpaper::Spec::Live, skip_translate: Vec::new(), spellcheck: true, spell_langs: None }
+        Self { theme: Theme::Dark, lang: crate::i18n::Lang::System, scale: 1.0, notifications: true, sound: true, autoplay: false, proxy: String::new(), proxies: Vec::new(), passcode: String::new(), lock_minutes: 0, camera: String::new(), folders_side: true, text_size: 15.0, ctrl_enter: false, loop_stickers: true, suggest_stickers: true, density: Density::Standard, cache_limit_gb: 0, autodl: AutoDownload::default(), reduce_transparency: true, increase_contrast: false, reduce_motion: true, wallpaper: crate::wallpaper::Spec::Live, skip_translate: Vec::new(), spellcheck: true, spell_langs: None }
     }
 }
 

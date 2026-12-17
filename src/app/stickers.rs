@@ -154,12 +154,29 @@ impl App {
         // Swallow clicks so they don't reach the messages under the panel.
         ui.interact(rect, ui.scope_id().with("sticker-bg"), Sense::CLICK);
         let inner = rect.shrink(10.0);
-        let tabs = Rect::from_min_size(inner.min, vec2(inner.width() - 46.0, 40.0));
-        let manage = Rect::from_min_size(pos2(inner.right() - 40.0, inner.top()), vec2(40.0, 40.0));
+        let tab = self.stickers.tab;
         let mut chosen = None;
+        let first = self.stickers.sets.iter().position(|set| !set.stickers.is_empty()).unwrap_or(0);
+        let width = inner.width() / 3.0;
+        for (i, (name, target, active)) in [
+            (l!("Емодзі", "Emoji"), PanelTab::Emoji, tab == PanelTab::Emoji),
+            (l!("Стікери", "Stickers"), PanelTab::Set(first), !matches!(tab, PanelTab::Emoji | PanelTab::Gifs)),
+            ("GIF", PanelTab::Gifs, tab == PanelTab::Gifs),
+        ].into_iter().enumerate() {
+            let r = Rect::from_min_size(inner.min + vec2(i as f32 * width, 0.0), vec2(width, 38.0));
+            let resp = ui.interact(r, ui.scope_id().with(("media-tab", i)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, name));
+            let color = if active || resp.hovered() { if glass::is_light() { ACCENT } else { Color32::from_rgb(255, 87, 94) } } else { ink_dim() };
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, name, FontId::proportional(14.0), color);
+            if active {
+                ui.painter().hline(r.x_range().shrink(12.0), r.bottom(), (3.0, color));
+            }
+            if resp.clicked() { chosen = Some(target); }
+        }
+        let tabs = Rect::from_min_size(pos2(inner.left() + 46.0, inner.bottom() - 40.0), vec2(inner.width() - 46.0, 40.0));
+        let manage = Rect::from_min_size(pos2(inner.left(), tabs.top()), vec2(40.0, 40.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(tabs));
         child.set_clip_rect(tabs);
-        let tab = self.stickers.tab;
         egui::ScrollArea::horizontal()
             .id_salt("sticker-tabs")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -176,16 +193,6 @@ impl App {
                         (r, resp)
                     };
                     let icon = |r: Rect| Rect::from_center_size(r.center(), vec2(22.0, 22.0));
-                    let (r, resp) = tab_cell(ui, tab == PanelTab::Emoji);
-                    icons::draw(ui.painter(), icon(r), Icon::Smile, ink());
-                    if resp.on_hover_text(l!("Емодзі", "Emoji")).clicked() {
-                        chosen = Some(PanelTab::Emoji);
-                    }
-                    let (r, resp) = tab_cell(ui, tab == PanelTab::Gifs);
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "GIF", FontId::proportional(13.0), ink());
-                    if resp.on_hover_text(l!("Збережені GIF", "Saved GIFs")).clicked() {
-                        chosen = Some(PanelTab::Gifs);
-                    }
                     let (r, resp) = tab_cell(ui, tab == PanelTab::Search);
                     icons::draw(ui.painter(), icon(r), Icon::Search, ink());
                     if resp.on_hover_text(l!("Пошук наборів", "Search sets")).clicked() {
@@ -225,7 +232,7 @@ impl App {
         if let Some(t) = chosen {
             self.choose_tab(t);
         }
-        let body = Rect::from_min_max(pos2(inner.left(), tabs.bottom() + 6.0), inner.max);
+        let body = Rect::from_min_max(pos2(inner.left(), inner.top() + 48.0), pos2(inner.right(), tabs.top() - 6.0));
         match self.stickers.tab {
             PanelTab::Emoji => self.emoji_grid(ui, body),
             PanelTab::Gifs => self.gifs_view(ui, peer, body),

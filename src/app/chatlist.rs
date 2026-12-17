@@ -21,11 +21,11 @@ use crate::i18n::l;
 use crate::icons::{self, Icon};
 
 /// Chat row height (as in `chat_row`) and the gap between rows.
-const ROW_GAP: f32 = 4.0;
+const ROW_GAP: f32 = 0.0;
 /// Folder column width and the height of one item.
-pub(super) const COLUMN_W: f32 = 76.0;
-const CELL_H: f32 = 62.0;
-const CELL_GAP: f32 = 4.0;
+pub(super) const COLUMN_W: f32 = 88.0;
+const CELL_H: f32 = 68.0;
+const CELL_GAP: f32 = 0.0;
 const TAB_GAP: f32 = 6.0;
 /// How far the list comes in from the side after a folder switch.
 const SLIDE_IN: f32 = 40.0;
@@ -322,13 +322,53 @@ impl App {
         self.apply_folder_menu(menu);
     }
 
+    fn main_menu(&mut self, ui: &mut Ui, menu: Rect) {
+        let p = ui.painter().clone();
+        let resp = ui.interact(menu, ui.scope_id().with("main-menu"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, l!("Чати", "Chats")));
+        for dy in [-6.0, 0.0, 6.0] {
+            p.hline(menu.center().x - 10.0..=menu.center().x + 10.0, menu.center().y + dy, (2.0, ink()));
+        }
+        if self.background_unread() > 0 {
+            p.circle_filled(menu.right_top() + vec2(-4.0, 5.0), 4.0, ACCENT);
+        }
+        egui::Popup::menu(&resp).width(230.0).show(|ui| {
+            if glass::menu_button(ui, Icon::User, l!("Акаунти", "Accounts")).clicked() {
+                self.accounts_menu.anchor = menu;
+                self.accounts_menu.open = true;
+            }
+            if glass::menu_button(ui, Icon::Gear, l!("Налаштування", "Settings")).clicked() {
+                self.open_settings();
+            }
+            if glass::menu_button(ui, Icon::Reload, l!("Оновити", "Refresh")).clicked() {
+                self.send(Cmd::ReloadDialogs);
+            }
+            let (bell, hint) = if self.settings.notifications { (Icon::Bell, l!("Вимкнути сповіщення", "Turn off notifications")) } else { (Icon::Muted, l!("Увімкнути сповіщення", "Turn on notifications")) };
+            if glass::menu_button(ui, bell, hint).clicked() {
+                self.settings.notifications = !self.settings.notifications;
+                self.settings.save();
+                if let Some(t) = &self.tray {
+                    t.set_notifications(self.settings.notifications);
+                }
+            }
+            ui.separator();
+            if glass::menu_button(ui, Icon::Power, l!("Вийти", "Log out")).clicked() {
+                self.close_web_apps();
+                self.send(Cmd::Logout);
+            }
+        });
+    }
+
     /// Vertical folder column left of the chat list, as in Telegram Desktop.
     pub(super) fn folder_column(&mut self, ui: &mut Ui, rect: Rect) {
-        glass::glass(ui.painter(), rect, Glass::panel(0.0));
-        let items = self.folder_items();
+        ui.painter().rect_filled(rect, 0.0, glass::chrome());
+        let mut items = self.folder_items();
+        items.retain(|(id, ..)| *id != Some(ARCHIVE) || self.folder == Some(ARCHIVE));
         let shared_ids: Vec<i32> = self.folders.iter().filter(|f| f.shared).map(|f| f.id).collect();
         let shared = |id: Option<i32>| id.is_some_and(|i| shared_ids.contains(&i));
-        let inner = rect.shrink2(vec2(6.0, 12.0));
+        let mut inner = rect.shrink2(vec2(0.0, 8.0));
+        self.main_menu(ui, Rect::from_center_size(pos2(rect.center().x, inner.top() + 20.0), vec2(44.0, 40.0)));
+        inner.min.y += 48.0;
         let add = Rect::from_center_size(pos2(inner.center().x, inner.bottom() - 20.0), vec2(40.0, 40.0));
         let list = Rect::from_min_max(inner.min, pos2(inner.right(), add.top() - 8.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(list));
@@ -352,7 +392,7 @@ impl App {
                 {
                     let y = motion::follow(ui.ctx(), ui.scope_id().with("cell-capsule"), k as f32 * (CELL_H + CELL_GAP), 0.1, Spring::SNAPPY);
                     let r = Rect::from_min_size(pos2(ui.cursor().left(), origin + y), vec2(ui.available_width(), CELL_H));
-                    glass::glass(ui.painter(), r, Glass::tinted(16.0, ACCENT, 110));
+                    ui.painter().rect_filled(r, 0.0, if glass::is_light() { rgba(ACCENT, 60) } else { Color32::from_rgb(114, 7, 11) });
                 }
                 for (id, title, unread) in &items {
                     let (slot, _) = ui.allocate_exact_size(vec2(ui.available_width(), CELL_H), Sense::hover());
@@ -412,7 +452,7 @@ impl App {
         let sel = ui.ctx().animate_bool(resp.id.with("sel"), self.folder == id);
         let p = ui.painter();
         if lifted && self.folder == id {
-            glass::glass(p, rect, Glass::tinted(16.0, ACCENT, 110));
+            glass::glass(p, rect, Glass::tinted(0.0, ACCENT, 110));
         } else if hover > 0.0 && !lifted && self.folder != id {
             p.rect_filled(rect, 16.0, glass::veil((hover * 14.0) as u8));
         }
@@ -426,14 +466,14 @@ impl App {
                 p.text(icon_rect.center(), Align2::CENTER_CENTER, emoji, FontId::proportional(20.0), color);
             }
         }
-        let name = elided(ui, title, 11.0, color, rect.width() - 6.0);
+        let name = elided(ui, title, 12.5, color, rect.width() - 6.0);
         p.galley(pos2(rect.center().x - name.size().x / 2.0, rect.top() + 39.0), name, color);
         if unread > 0 {
-            let text = if unread > 99 { "99+".to_owned() } else { unread.to_string() };
+            let text = if unread > 999 { "999+".to_owned() } else { unread.to_string() };
             let g = elided(ui, &text, 11.0, glass::ON_DARK, 40.0);
             let w = (g.size().x + 10.0).max(18.0);
-            let b = Rect::from_min_size(pos2(icon_rect.right() - 6.0, icon_rect.top() - 6.0), vec2(w, 18.0));
-            glass::glass(p, b, Glass::tinted(9.0, ACCENT, 230));
+            let b = Rect::from_min_size(pos2((icon_rect.right() - 6.0).min(rect.right() - w - 2.0), icon_rect.top() - 6.0), vec2(w, 18.0));
+            p.rect_filled(b, 9.0, if glass::is_light() { ACCENT } else { Color32::from_rgb(181, 21, 33) });
             p.galley(b.center() - g.size() / 2.0, g, glass::ON_DARK);
         }
         if resp.hovered() {
@@ -588,44 +628,16 @@ impl App {
 
 impl App {
     pub(super) fn sidebar(&mut self, ui: &mut Ui, rect: Rect) {
-        glass::glass(ui.painter(), rect, Glass::panel(0.0));
-        let p = ui.painter().clone();
+        ui.painter().rect_filled(rect, 0.0, glass::chrome());
         let inner = rect.shrink(8.0);
         let menu = Rect::from_min_size(inner.left_top(), vec2(40.0, 40.0));
-        let resp = ui.interact(menu, ui.scope_id().with("main-menu"), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, l!("Чати", "Chats")));
-        for dy in [-6.0, 0.0, 6.0] {
-            p.hline(menu.center().x - 10.0..=menu.center().x + 10.0, menu.center().y + dy, (2.0, ink()));
-        }
-        if self.background_unread() > 0 {
-            p.circle_filled(menu.right_top() + vec2(-4.0, 5.0), 4.0, ACCENT);
-        }
-        egui::Popup::menu(&resp).width(230.0).show(|ui| {
-            if glass::menu_button(ui, Icon::User, l!("Акаунти", "Accounts")).clicked() {
-                self.accounts_menu.anchor = menu;
-                self.accounts_menu.open = true;
-            }
-            if glass::menu_button(ui, Icon::Gear, l!("Налаштування", "Settings")).clicked() {
-                self.open_settings();
-            }
-            if glass::menu_button(ui, Icon::Reload, l!("Оновити", "Refresh")).clicked() {
-                self.send(Cmd::ReloadDialogs);
-            }
-            let (bell, hint) = if self.settings.notifications { (Icon::Bell, l!("Вимкнути сповіщення", "Turn off notifications")) } else { (Icon::Muted, l!("Увімкнути сповіщення", "Turn on notifications")) };
-            if glass::menu_button(ui, bell, hint).clicked() {
-                self.settings.notifications = !self.settings.notifications;
-                self.settings.save();
-                if let Some(t) = &self.tray {
-                    t.set_notifications(self.settings.notifications);
-                }
-            }
-            ui.separator();
-            if glass::menu_button(ui, Icon::Power, l!("Вийти", "Log out")).clicked() {
-                self.close_web_apps();
-                self.send(Cmd::Logout);
-            }
-        });
-        let search = Rect::from_min_size(inner.left_top() + vec2(44.0, 0.0), vec2(inner.width() - 92.0, 40.0));
+        let offset = if self.settings.folders_side && self.has_folder_bar() {
+            0.0
+        } else {
+            self.main_menu(ui, menu);
+            44.0
+        };
+        let search = Rect::from_min_size(inner.left_top() + vec2(offset, 0.0), vec2(inner.width() - 48.0 - offset, 40.0));
         self.new_chat_button(ui, Rect::from_min_size(pos2(search.right() + 8.0, search.top()), vec2(40.0, 40.0)));
         let now = ui.input(|i| i.time);
         let search_resp = glass::search_field(ui, search, &mut self.search.query, l!("Пошук", "Search"));
@@ -671,6 +683,7 @@ impl App {
         let mut found = None;
         let mut dropped = None;
         let mut drag = self.drag.pins.take();
+        let mut open_archive = false;
         let mut birthday = None;
         let mut story = None;
         let mut community = None;
@@ -683,10 +696,35 @@ impl App {
             .id_salt("chat-list")
             .auto_shrink(false)
             .show(&mut child, |ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.spacing_mut().item_spacing.y = ROW_GAP;
                 if query.is_empty() && self.folder.is_none() {
                     story = self.story_strip(ui);
                     birthday = self.birthday_banner(ui);
+                    if self.settings.folders_side && self.chats.iter().any(|c| c.archived) {
+                        let names = self.chats.iter().filter(|c| c.archived).take(4).map(|c| c.title.as_str()).collect::<Vec<_>>().join(", ");
+                        let count = self.folder_unread(Some(ARCHIVE));
+                        let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), self.settings.density.row_h()), Sense::click());
+                        let label = l!("Архів", "Archive");
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+                        open_archive = response.clicked();
+                        let p = ui.painter();
+                        if response.hovered() { p.rect_filled(row, 0.0, glass::veil(15)); }
+                        let radius = self.settings.density.avatar_r();
+                        let center = pos2(row.left() + radius + 10.0, row.center().y);
+                        let accent = if glass::is_light() { ACCENT } else { Color32::from_rgb(157, 21, 31) };
+                        p.circle_filled(center, radius, accent);
+                        icons::draw(p, Rect::from_center_size(center, vec2(23.0, 23.0)), Icon::Archive, Color32::WHITE);
+                        let x = center.x + radius + 10.0;
+                        p.text(pos2(x, center.y - 12.0), Align2::LEFT_CENTER, label, FontId::proportional(16.0), ink());
+                        let preview = elided(ui, &names, 14.0, ink_dim(), row.right() - x - 58.0);
+                        p.galley(pos2(x, center.y + 2.0), preview, ink_dim());
+                        if count > 0 {
+                            let badge = Rect::from_center_size(pos2(row.right() - 30.0, center.y + 9.0), vec2(42.0, 22.0));
+                            p.rect_filled(badge, 11.0, accent);
+                            let text = if count > 999 { "999+".to_owned() } else { count.to_string() };
+                            p.text(badge.center(), Align2::CENTER_CENTER, text, FontId::proportional(12.0), Color32::WHITE);
+                        }
+                    }
                 }
                 let rows_out = self.chat_blocks(ui, &rows, pinned, &query, &mut drag, &mut community);
                 clicked = rows_out.clicked;
@@ -720,6 +758,7 @@ impl App {
                 }
             });
         drop(rows);
+        if open_archive { self.folder = Some(ARCHIVE); }
         self.drag.pins = drag;
         if let Some(order) = dropped {
             self.drop_pins(order);

@@ -15,7 +15,7 @@ use crate::backend::{ChatTheme, ThemeKey, WallPaper};
 use crate::wallpaper::{self, Spec as WallSpec};
 
 /// Corners of the chat area's background, as the panels around it.
-const RADIUS: f32 = 24.0;
+const RADIUS: f32 = 0.0;
 /// A gallery tile, portrait like a phone screen.
 const TILE: egui::Vec2 = vec2(92.0, 128.0);
 /// A theme tile.
@@ -279,6 +279,19 @@ impl App {
         let spec = self.chat_wall_spec(peer);
         self.set_bubble_tones(peer);
         if spec == WallSpec::Live {
+            if glass::solid() && !glass::is_light() {
+                let mut mesh = egui::Mesh::default();
+                for (i, red) in [31, 69, 37, 92, 45, 54, 28, 62, 33].into_iter().enumerate() {
+                    let x = rect.left() + (i % 3) as f32 * rect.width() * 0.5;
+                    let y = rect.top() + (i / 3) as f32 * rect.height() * 0.5;
+                    mesh.colored_vertex(pos2(x, y), Color32::from_rgb(red, 8, 13));
+                }
+                for i in [0, 1, 3, 4] {
+                    mesh.add_triangle(i, i + 1, i + 3);
+                    mesh.add_triangle(i + 1, i + 4, i + 3);
+                }
+                ui.painter().add(egui::Shape::mesh(mesh));
+            }
             return;
         }
         let ppp = ui.ctx().pixels_per_point();
