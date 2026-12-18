@@ -1722,7 +1722,6 @@ void AddMessageActions(
 		AyuUi::AddMessageDetailsAction(menu, request.item);
 	}
 
-	AddPostLinkAction(menu, request);
 	AddPostLinkAction(menu, request, list);
 	AddForwardAction(menu, request, list);
 	AddOfferAction(menu, request, list);

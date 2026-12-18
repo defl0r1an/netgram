@@ -54,12 +54,15 @@ void SessionData::withSession(Callback &&callback) {
 	}
 }
 
-void SessionData::notifyConnectionInited(const SessionOptions &options) {
-	const auto current = this->options();
-	if (current.cloudLangCode == options.cloudLangCode
-		&& current.systemLangCode == options.systemLangCode
-		&& current.langPackName == options.langPackName
-		&& current.proxy == options.proxy) {
+void SessionData::notifyConnectionInited(
+		const SessionOptions &options,
+		uint64 reInitGeneration) {
+	QReadLocker optionsLock(&_optionsLock);
+	if (reInitGeneration == _reInitGeneration
+		&& options.cloudLangCode == _options.cloudLangCode
+		&& options.systemLangCode == _options.systemLangCode
+		&& options.langPackName == _options.langPackName
+		&& options.proxy == _options.proxy) {
 		QMutexLocker lock(&_ownerMutex);
 		if (_owner) {
 			_owner->notifyDcConnectionInited();
@@ -337,8 +340,9 @@ void Session::restart() {
 	}
 	refreshOptions();
 	if (const auto captured = _private) {
+		const auto reInitGeneration = _data->reInitGeneration();
 		InvokeQueued(captured, [=] {
-			captured->restartNow();
+			captured->restartNow(reInitGeneration);
 		});
 	}
 }
@@ -396,9 +400,9 @@ void Session::refreshOptions() {
 	_data->setOptions(std::move(options));
 }
 
-void Session::reInitConnection() {
-	setConnectionNotInited();
-	restart();
+void Session::prepareReInitConnection() {
+	_data->advanceReInitGeneration();
+	refreshOptions();
 }
 
 void Session::setConnectionNotInited() {

@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "ui/widgets/popup_menu.h"
 #include "media/player/media_player_widget.h"
 #include "netgram/plugins/plugins.h"
 #include "styles/style_layers.h"

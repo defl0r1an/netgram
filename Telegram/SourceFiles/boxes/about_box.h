@@ -20,5 +20,5 @@ void ArchiveHintBox(
 	Fn<void()> onUnarchive);
 
 QString telegramFaqLink();
-QString currentVersionText();
+QString currentVersionText(bool withArchitecture = true);
 QString currentVersionShortText();

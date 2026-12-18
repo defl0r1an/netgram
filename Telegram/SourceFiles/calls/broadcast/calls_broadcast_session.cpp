@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "mtproto/instance/mtp_instance.h"
 #include "calls/broadcast/calls_broadcast_session.h"
 
 #include "base/call_delayed.h"

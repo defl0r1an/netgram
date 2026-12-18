@@ -718,9 +718,7 @@ void InlineList::validateTagBg(const QColor &color) const {
 void InlineList::paintTagBg(
 		QPainter &p,
 		const QRect &fill,
-		const QColor &color,
-		float64 opacity) const {
-	p.setOpacity(opacity);
+		const QColor &color) const {
 	if (!areTags()) {
 		const auto radius = AyuUserpic::ComputeRadiusF(fill.height());
 		p.setBrush(color);

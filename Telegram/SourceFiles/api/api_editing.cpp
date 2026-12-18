@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "ui/boxes/confirm_box.h"
 #include "api/api_editing.h"
 
 #include "api/api_album_order.h"

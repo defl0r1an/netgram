@@ -3554,8 +3554,6 @@ void Poll::Header::paintRecentVoters(
 			p.setBrush(Qt::NoBrush);
 			PainterHighQualityEnabler hq(p);
 			AyuUserpic::PaintShape(p, x, y, size);
-			auto hq = PainterHighQualityEnabler(p);
-			p.drawEllipse(x, y, size, size);
 		};
 		if (_owner->usesBubblePattern(context)) {
 			const auto add = st::lineWidth * 2;

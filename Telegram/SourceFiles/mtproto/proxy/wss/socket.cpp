@@ -1242,10 +1242,10 @@ WssSocket::WssSocket(
 	if (protocolForFiles) {
 		_socket.setSocketOption(
 			QAbstractSocket::SendBufferSizeSocketOption,
-			kFilesSendBufferSize);
+			2 * 1024 * 1024);
 		_socket.setSocketOption(
 			QAbstractSocket::ReceiveBufferSizeSocketOption,
-			kFilesReceiveBufferSize);
+			2 * 1024 * 1024);
 	}
 	const auto wrap = [&](auto handler) {
 		return [=](auto &&...args) {

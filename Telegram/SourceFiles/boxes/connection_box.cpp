@@ -710,10 +710,7 @@ private:
 	void setupControls(View &&view);
 	int countAvailableWidth() const;
 	void radialAnimationCallback();
-	void paintCheck(QPainter &p);
 	void paintRadio(QPainter &p);
-	void paintChosen(QPainter &p);
-	void paintMenuToggle(QPainter &p);
 	void showMenu();
 
 	View _view;
@@ -1051,7 +1048,7 @@ void ProxyRow::paintEvent(QPaintEvent *e) {
 		p.setOpacity(st::stickersRowDisabledOpacity);
 	}
 
-	paintCheck(p);
+	paintRadio(p);
 
 	p.setPen(st::proxyRowTitleFg);
 	p.setFont(st::semiboldFont);
@@ -1135,58 +1132,6 @@ void ProxyRow::paintEvent(QPaintEvent *e) {
 	}
 	Ui::DrawTextLeft(p, statusLeft, top, width(), status);
 	top += st::normalFont->height + st::proxyRowPadding.bottom();
-}
-
-void ProxyRow::paintCheck(QPainter &p) {
-	const auto selecting = _selectingAnimation.value(_selecting ? 1. : 0.);
-	const auto opacity = p.opacity();
-	if (selecting < 1.) {
-		p.setOpacity(opacity * (1. - selecting));
-		paintRadio(p);
-	}
-	if (selecting > 0.) {
-		p.setOpacity(opacity * selecting);
-		paintChosen(p);
-	}
-	p.setOpacity(opacity);
-}
-
-void ProxyRow::paintChosen(QPainter &p) {
-	const auto &radio = st::defaultRadio;
-	const auto size = st::proxyRowCheck.size;
-	const auto left = st::proxyRowPadding.left()
-		+ (radio.diameter - size) / 2;
-	const auto top = (height() - radio.diameter - radio.thickness) / 2
-		+ (radio.diameter - size) / 2;
-	const auto half = radio.thickness / 2.;
-
-	auto hq = PainterHighQualityEnabler(p);
-	auto pen = QPen(radio.untoggledFg);
-	pen.setWidth(radio.thickness);
-	p.setPen(pen);
-	p.setBrush(Qt::NoBrush);
-	p.drawEllipse(style::rtlrect(
-		QRectF(Rect(left, top, Size(size))) - Margins(half),
-		width()));
-	_check.paint(p, left, top, width());
-}
-
-void ProxyRow::paintMenuToggle(QPainter &p) {
-	if (!_menuToggle->isHidden()) {
-		return;
-	}
-	const auto selecting = _selectingAnimation.value(_selecting ? 1. : 0.);
-	if (selecting >= 1.) {
-		return;
-	}
-	const auto &st = st::topBarMenuToggle;
-	const auto opacity = p.opacity();
-	p.setOpacity(opacity * (1. - selecting));
-	st.icon.paint(
-		p,
-		myrtlrect(_menuToggle->geometry()).topLeft() + st.iconPosition,
-		width());
-	p.setOpacity(opacity);
 }
 
 void ProxyRow::paintRadio(QPainter &p) {
