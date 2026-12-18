@@ -1123,7 +1123,7 @@ WssDirectStepSocket::WssDirectStepSocket(
 	bool protocolForFiles,
 	WssRoute route)
 : AbstractSocket(runtime, thread)
-, _tcp(std::make_unique<TcpSocket>(runtime, thread, proxy, protocolForFiles))
+, _tcp(std::make_unique<TcpSocket>(runtime, thread, proxy))
 , _route(std::move(route)) {
 	_tcp->connected(
 	) | rpl::on_next([=] {

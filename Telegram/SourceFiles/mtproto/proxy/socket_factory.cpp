@@ -29,7 +29,7 @@ std::unique_ptr<AbstractSocket> CreateProxyAwareSocket(
 		crl::time mtproxyAttemptStartedAt,
 		bool wssFront) {
 	if (proxy.type == ProxyData::Type::Web && Zsg::Warp::EntryProxy()) {
-  return std::make_unique<TcpSocket>(runtime, thread, Zsg::Warp::BlockedProxy(), protocolForFiles);
+  return std::make_unique<TcpSocket>(runtime, thread, Zsg::Warp::BlockedProxy());
  }
  if (proxy.type == ProxyData::Type::Web) {
 		return std::make_unique<WebProxySocket>(
@@ -76,7 +76,6 @@ std::unique_ptr<AbstractSocket> CreateProxyAwareSocket(
 			thread,
 			secret,
 			proxy,
-			protocolForFiles,
 			stealth,
 			mtproxyAttempt,
 			std::move(mtproxyPlan),
@@ -85,8 +84,7 @@ std::unique_ptr<AbstractSocket> CreateProxyAwareSocket(
 	return std::make_unique<TcpSocket>(
 		runtime,
 		thread,
-		networkProxy,
-		protocolForFiles);
+		networkProxy);
 }
 
 } // namespace MTP::details
