@@ -121,7 +121,8 @@ def test_windows_ci_builds_release_only():
 
     assert "win.bat skip-debug silent\n" in workflow
     assert "qt6 ^" not in workflow
-    assert r"cmake --build ..\out --config Release --parallel" in workflow
+    assert "cmake --build out --config Release --parallel" in workflow
+    assert 'SKIP_DUMPSYMS: "1"' in workflow
     assert "netgram.exe" in workflow
     assert "Updater.exe" in workflow
     assert "actions/upload-artifact@" in workflow

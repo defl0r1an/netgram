@@ -253,6 +253,8 @@ jobs:
 
       - name: Libraries.
         id: build-libs
+        env:
+          SKIP_DUMPSYMS: "1"
         timeout-minutes: 300
         run: |
           python %TBUILD%\%REPO_NAME%\Telegram\SourceFiles\tests\test_prepare_windows_batch.py
