@@ -7,11 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/connection_box.h"
 
-#include "base/call_delayed.h"
 #include "base/qt/qt_key_modifiers.h"
+#include "base/call_delayed.h"
 #include "base/qthelp_regex.h"
 #include "base/qthelp_url.h"
-#include "base/weak_ptr.h"
+#include "boxes/abstract_box.h" // Ui::show().
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_utilities.h"
@@ -35,38 +35,43 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/proxy/transport_policy.h"
 #include "mtproto/runtime/runtime_environment.h"
 #include "mtproto/web_proxy/web_proxy_transport.h"
+#include "mtproto/web_proxy/web_proxy_transport.h"
 #include "qr/qr_generate.h"
 #include "settings/settings_common.h"
 #include "settings.h"
 #include "storage/localstorage.h"
-#include "ui/basic_click_handlers.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/boxes/peer_qr_box.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/radial_animation.h"
 #include "ui/painter.h"
+#include "ui/effects/round_checkbox.h"
 #include "ui/text/text_options.h"
 #include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
-#include "ui/widgets/buttons.h"
-#include "ui/widgets/checkbox.h"
-#include "ui/widgets/dropdown_menu.h"
-#include "ui/widgets/discrete_sliders.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/fields/number_input.h"
 #include "ui/widgets/fields/password_input.h"
-#include "ui/widgets/labels.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
+#include "ui/widgets/discrete_sliders.h"
+#include "ui/widgets/dropdown_menu.h"
+#include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/table_layout.h"
 #include "ui/wrap/vertical_layout.h"
 #include "ui/wrap/vertical_layout_reorder.h"
 #include "ui/vertical_list.h"
+#include "ui/basic_click_handlers.h"
+#include "ui/painter.h"
+#include "ui/rect.h"
 #include "ui/ui_utility.h"
-#include "boxes/abstract_box.h" // Ui::show().
+#include "ui/vertical_list.h"
 #include "window/window_session_controller.h"
+
 #include "styles/style_boxes.h"
 #include "styles/style_chat_helpers.h"
 #include "styles/style_connection_box.h"
@@ -705,7 +710,10 @@ private:
 	void setupControls(View &&view);
 	int countAvailableWidth() const;
 	void radialAnimationCallback();
-	void paintCheck(Painter &p);
+	void paintCheck(QPainter &p);
+	void paintRadio(QPainter &p);
+	void paintChosen(QPainter &p);
+	void paintMenuToggle(QPainter &p);
 	void showMenu();
 
 	View _view;
@@ -1029,7 +1037,7 @@ int ProxyRow::resizeGetHeight(int newWidth) {
 }
 
 void ProxyRow::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	if (!_view.deleted) {
 		paintRipple(p, 0, 0);
@@ -1047,8 +1055,20 @@ void ProxyRow::paintEvent(QPaintEvent *e) {
 
 	p.setPen(st::proxyRowTitleFg);
 	p.setFont(st::semiboldFont);
-	p.setTextPalette(st::proxyRowTitlePalette);
-	_title.drawLeftElided(p, left, top, availableWidth, width());
+	const auto titleRect = style::rtlrect(
+		left,
+		top,
+		availableWidth,
+		st::semiboldFont->height,
+		width());
+	_title.draw(
+		p,
+		{
+			.position = titleRect.topLeft(),
+			.availableWidth = availableWidth,
+			.palette = &st::proxyRowTitlePalette,
+			.elisionLines = 1,
+		});
 	top += st::semiboldFont->height + st::proxyRowSkip;
 
 	const auto statusFg = [&] {
@@ -1113,11 +1133,63 @@ void ProxyRow::paintEvent(QPaintEvent *e) {
 			+ st::proxyCheckingAnimation.size.width()
 			+ st::proxyCheckingSkip;
 	}
-	p.drawTextLeft(statusLeft, top, width(), status);
+	Ui::DrawTextLeft(p, statusLeft, top, width(), status);
 	top += st::normalFont->height + st::proxyRowPadding.bottom();
 }
 
-void ProxyRow::paintCheck(Painter &p) {
+void ProxyRow::paintCheck(QPainter &p) {
+	const auto selecting = _selectingAnimation.value(_selecting ? 1. : 0.);
+	const auto opacity = p.opacity();
+	if (selecting < 1.) {
+		p.setOpacity(opacity * (1. - selecting));
+		paintRadio(p);
+	}
+	if (selecting > 0.) {
+		p.setOpacity(opacity * selecting);
+		paintChosen(p);
+	}
+	p.setOpacity(opacity);
+}
+
+void ProxyRow::paintChosen(QPainter &p) {
+	const auto &radio = st::defaultRadio;
+	const auto size = st::proxyRowCheck.size;
+	const auto left = st::proxyRowPadding.left()
+		+ (radio.diameter - size) / 2;
+	const auto top = (height() - radio.diameter - radio.thickness) / 2
+		+ (radio.diameter - size) / 2;
+	const auto half = radio.thickness / 2.;
+
+	auto hq = PainterHighQualityEnabler(p);
+	auto pen = QPen(radio.untoggledFg);
+	pen.setWidth(radio.thickness);
+	p.setPen(pen);
+	p.setBrush(Qt::NoBrush);
+	p.drawEllipse(style::rtlrect(
+		QRectF(Rect(left, top, Size(size))) - Margins(half),
+		width()));
+	_check.paint(p, left, top, width());
+}
+
+void ProxyRow::paintMenuToggle(QPainter &p) {
+	if (!_menuToggle->isHidden()) {
+		return;
+	}
+	const auto selecting = _selectingAnimation.value(_selecting ? 1. : 0.);
+	if (selecting >= 1.) {
+		return;
+	}
+	const auto &st = st::topBarMenuToggle;
+	const auto opacity = p.opacity();
+	p.setOpacity(opacity * (1. - selecting));
+	st.icon.paint(
+		p,
+		myrtlrect(_menuToggle->geometry()).topLeft() + st.iconPosition,
+		width());
+	p.setOpacity(opacity);
+}
+
+void ProxyRow::paintRadio(QPainter &p) {
 	const auto loading = _progress
 		? _progress->computeState()
 		: Ui::RadialState{ 0., 0, arc::kFullLength };
@@ -1126,7 +1198,7 @@ void ProxyRow::paintCheck(Painter &p) {
 	const auto _st = &st::defaultRadio;
 	const auto set = _setAnimation.value(_set ? 1. : 0.);
 
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 
 	const auto left = st::proxyRowPadding.left();
 	const auto top = (height() - _st->diameter - _st->thickness) / 2;
@@ -2168,6 +2240,19 @@ void ProxyBox::setupSocketAddress(const ProxyData &data) {
 		tr::lng_connection_port_ph(),
 		data.port ? QString::number(data.port) : QString(),
 		65535);
+	{
+		// The field is at least as wide as its placeholder.
+		const auto &st = st::connectionPortInputField;
+		const auto placeholder = st.placeholderFont->width(
+			tr::lng_connection_port_ph(tr::now))
+			+ st.textMargins.left()
+			+ st.textMargins.right()
+			+ st.placeholderMargins.left()
+			+ st.placeholderMargins.right();
+		if (placeholder > _port->width()) {
+			_port->resize(placeholder, _port->height());
+		}
+	}
 	address->widthValue(
 	) | rpl::on_next([=](int width) {
 		_port->moveToRight(0, 0);

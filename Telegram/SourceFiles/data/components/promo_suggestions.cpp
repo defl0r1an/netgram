@@ -98,8 +98,12 @@ void PromoSuggestions::refreshTopPromotion() {
 			base::unixtime::now(),
 			_topPromotionNextRequestTime);
 
-		result.match([&](const MTPDhelp_promoDataEmpty &data) {
-			setTopPromoted(nullptr, QString(), QString());
+		result.match([&](const MTPDhelp_promoDataEmpty &) {
+			if (!_pendingSuggestions.empty() || _custom) {
+				_pendingSuggestions.clear();
+				_custom = std::nullopt;
+				_refreshed.fire({});
+			}
 		}, [&](const MTPDhelp_promoData &data) {
 			_session->data().processChats(data.vchats());
 			_session->data().processUsers(data.vusers());

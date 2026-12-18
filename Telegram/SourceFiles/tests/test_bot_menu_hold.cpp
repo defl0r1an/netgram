@@ -90,7 +90,7 @@ protected:
 	}
 
 	void paintEvent(QPaintEvent *e) override {
-		Painter p(this);
+		QPainter p(this);
 		p.fillRect(rect(), QColor(255, 255, 255));
 		for (auto i = 0; i != kRows; ++i) {
 			p.fillRect(

@@ -30,7 +30,7 @@ public:
 
 private:
 	void apply(const Netgram::Plugins::PortBarState &state);
-	void paint(Painter &p, QRect clip);
+	void paint(QPainter &p, QRect clip);
 	void radialAnimationCallback(crl::time now);
 	[[nodiscard]] QRect loadingRect() const;
 

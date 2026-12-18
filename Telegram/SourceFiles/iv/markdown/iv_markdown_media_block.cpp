@@ -11,10 +11,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "iv/markdown/iv_markdown_article_layout_blocks.h"
 #include "iv/markdown/iv_markdown_prepare.h"
 #include "lang/lang_keys.h"
-
 #include "rpl/lifetime.h"
-
 #include "styles/palette.h"
+#include "ui/painter.h"
+
 #include "styles/style_iv.h"
 
 #include <algorithm>
@@ -76,30 +76,32 @@ void SetPlainTextLeaf(
 }
 
 void PaintTextLeaf(
-		Painter &p,
+		QPainter &p,
 		const Ui::Text::String &leaf,
 		const MarkdownArticlePaintContext &context,
 		QRect rect,
 		int width,
 		style::align align = style::al_left) {
 	const auto availableWidth = std::max(width, 1);
-	leaf.draw(p, {
-		.position = rect.topLeft(),
-		.availableWidth = availableWidth,
-		.geometry = TextGeometry(availableWidth),
-		.align = align,
-		.clip = context.clip,
-		.palette = &p.textPalette(),
-		.pre = context.caches.pre,
-		.blockquote = context.caches.blockquote,
-		.colors = context.caches.colors,
-		.spoiler = Ui::Text::DefaultSpoilerCache(),
-		.now = context.now,
-	});
+	leaf.draw(
+		p,
+		{
+			.position = rect.topLeft(),
+			.availableWidth = availableWidth,
+			.geometry = TextGeometry(availableWidth),
+			.align = align,
+			.clip = context.clip,
+			.palette = context.textPalette,
+			.pre = context.caches.pre,
+			.blockquote = context.caches.blockquote,
+			.colors = context.caches.colors,
+			.spoiler = Ui::Text::DefaultSpoilerCache(),
+			.now = context.now,
+		});
 }
 
 void PaintCardSurface(
-		Painter &p,
+		QPainter &p,
 		QRect rect,
 		int border,
 		const style::color &borderFg,
@@ -153,7 +155,7 @@ public:
 	[[nodiscard]] int firstLineBaseline() const override;
 
 	void paint(
-			Painter &p,
+			QPainter &p,
 			const MarkdownArticlePaintContext &context) const override;
 
 	[[nodiscard]] ClickHandlerPtr linkAt(QPoint point) const override;
@@ -199,6 +201,7 @@ private:
 	int _firstLineBaseline = 0;
 	bool _joinVisible = false;
 	bool _channelResolved = false;
+
 };
 
 ChannelMediaBlock::ChannelMediaBlock(
@@ -248,7 +251,7 @@ int ChannelMediaBlock::firstLineBaseline() const {
 }
 
 void ChannelMediaBlock::paint(
-		Painter &p,
+		QPainter &p,
 		const MarkdownArticlePaintContext &context) const {
 	const auto visible = context.clip.intersected(_geometry);
 	if (visible.isEmpty()) {
@@ -368,7 +371,9 @@ void ChannelMediaBlock::rebuildLayout(int width) {
 	// document structure. Reserve the action slot in both states so learning
 	// whether the user joined can only change paint and hit testing, never the
 	// title wrapping or the message height.
-	_actionText = tr::lng_iv_join_channel(tr::now);
+	_actionText = _channelRuntime
+		? _channelRuntime->joinText()
+		: tr::lng_iv_join_channel(tr::now);
 	_actionWidth = std::max(actionStyle.font->width(_actionText), 1);
 	const auto actionTextHeight = TextLineHeight(actionStyle);
 	const auto actionOuterWidth = _actionWidth

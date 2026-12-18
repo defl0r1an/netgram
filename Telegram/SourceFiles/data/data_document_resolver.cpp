@@ -29,7 +29,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "platform/platform_file_utilities.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/chat/chat_theme.h"
-#include "ui/text/text_utilities.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/wrap/slide_wrap.h"
 #include "window/window_session_controller.h"
@@ -98,7 +97,8 @@ void ConfirmDontWarnBox(
 void LaunchWithWarning(
 		// not_null<Window::Controller*> controller,
 		const QString &name,
-		HistoryItem *item) {
+		HistoryItem *item,
+		Fn<void()> launched) {
 	const auto type = Core::DetectLaunchType(name);
 	const auto nameType = type.nameType;
 	const auto extension = type.extension;
@@ -116,10 +116,16 @@ void LaunchWithWarning(
 		//
 		// Let's force it for all platforms for files without extension.
 		crl::on_main([=] {
+			if (launched) {
+				launched();
+			}
 			Platform::File::UnsafeShowOpenWith(name);
 		});
 		return;
 	} else if (!warn) {
+		if (launched) {
+			launched();
+		}
 		File::Launch(name);
 		return;
 	}
@@ -134,6 +140,9 @@ void LaunchWithWarning(
 			}
 			app.saveSettingsDelayed();
 		}
+		if (launched) {
+			launched();
+		}
 		File::Launch(name);
 	};
 	auto text = isIpReveal
@@ -144,8 +153,7 @@ void LaunchWithWarning(
 				lt_extension,
 				rpl::single(tr::bold('.' + extension)),
 				tr::marked);
-	const auto canRemember = isIpReveal
-		|| (!type.byContent && !extension.contains(' '));
+	const auto canRemember = isIpReveal || !type.byContent;
 	auto check = !canRemember
 		? rpl::producer<QString>()
 		: isIpReveal
@@ -181,7 +189,7 @@ ImageOpenCheck CheckImageOpenInApp(
 		result.source = ImageOpenSource::Location;
 		result.mime = Core::MimeTypeForFile(QFileInfo(path)).name();
 		if (result.mime.startsWith(mime)) {
-			result.readable = QImageReader(path).canRead();
+			result.readable = !Images::DetectFormat(path).isEmpty();
 			result.openInApp = result.readable;
 		}
 		if (!result.openInApp) {
@@ -193,7 +201,7 @@ ImageOpenCheck CheckImageOpenInApp(
 		auto buffer = QBuffer(&bytes);
 		result.source = ImageOpenSource::Bytes;
 		result.mime = document->mimeString();
-		result.readable = QImageReader(&buffer).canRead();
+		result.readable = !Images::DetectFormat(&buffer).isEmpty();
 		result.openInApp = result.readable;
 	}
 	return result;
@@ -203,7 +211,8 @@ bool LauncherWouldWarn(
 		const Core::Settings &settings,
 		const Core::LaunchType &type,
 		HistoryItem *item) {
-	if (item && item->history()->peer->isVerified()) {
+	const auto peer = item ? item->history()->peer.get() : nullptr;
+	if (peer && peer->isBroadcast() && peer->isVerified()) {
 		return false;
 	}
 	return (type.ipRevealing && settings.ipRevealWarning())
@@ -251,7 +260,8 @@ void ResolveDocument(
 		HistoryItem *item,
 		MsgId topicRootId,
 		PeerId monoforumPeerId,
-		bool showDrawButton) {
+		bool showDrawButton,
+		Fn<void()> opened) {
 	if (document->isNull()) {
 		return;
 	}
@@ -359,7 +369,9 @@ void ResolveDocument(
 				context = QVariant::fromValue(clickHandlerContext);
 			}
 			if (!Core::App().iv().showMarkdown(path, context)) {
-				LaunchWithWarning(path, item);
+				LaunchWithWarning(path, item, std::move(opened));
+			} else if (opened) {
+				opened();
 			}
 		} else if (document->status == FileReady
 			|| document->status == FileDownloadFailed) {

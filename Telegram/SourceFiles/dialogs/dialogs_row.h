@@ -7,15 +7,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "dialogs/ui/dialogs_message_view.h"
+#include "dialogs/dialogs_entry.h"
+#include "dialogs/dialogs_key.h"
 #include "ui/effects/animations.h"
 #include "ui/text/text.h"
 #include "ui/unread_badge.h"
 #include "ui/userpic_view.h"
 #include "ui/image/image_location.h"
-#include "dialogs/dialogs_entry.h"
-#include "dialogs/dialogs_key.h"
-#include "dialogs/ui/dialogs_message_view.h"
 
+class QPainter;
 class History;
 class HistoryItem;
 
@@ -49,7 +50,7 @@ public:
 	virtual ~BasicRow();
 
 	virtual void paintUserpic(
-		Painter &p,
+		QPainter &p,
 		not_null<Entry*> entry,
 		PeerData *peer,
 		Ui::VideoUserpic *videoUserpic,
@@ -110,7 +111,7 @@ public:
 		bool insideCommunity = false,
 		bool hidden = false) const;
 	void paintUserpic(
-		Painter &p,
+		QPainter &p,
 		not_null<Entry*> entry,
 		PeerData *peer,
 		Ui::VideoUserpic *videoUserpic,

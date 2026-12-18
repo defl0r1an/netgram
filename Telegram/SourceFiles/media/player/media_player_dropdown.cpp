@@ -11,16 +11,19 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "lang/lang_keys.h"
 #include "media/player/media_player_button.h"
-#include "ui/cached_round_corners.h"
 #include "ui/widgets/menu/menu.h"
 #include "ui/widgets/menu/menu_action.h"
 #include "ui/widgets/continuous_sliders.h"
 #include "ui/widgets/dropdown_menu.h"
 #include "ui/widgets/shadow.h"
+#include "ui/cached_round_corners.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
+
 #include "styles/style_media_player.h"
 #include "styles/style_widgets.h"
+
+#include <QtGui/QPainter>
 
 namespace Media::Player {
 namespace {
@@ -60,7 +63,6 @@ public:
 		const style::MediaSpeedMenu &st,
 		rpl::producer<float64> value);
 
-	not_null<QAction*> action() const override;
 	bool isEnabled() const override;
 
 	[[nodiscard]] float64 current() const;
@@ -76,7 +78,6 @@ private:
 	void setSliderValue(float64 speed);
 
 	const base::unique_qptr<Ui::MediaSlider> _slider;
-	const not_null<QAction*> _dummyAction;
 	const style::MediaSpeedMenu &_st;
 	Ui::Text::String _text;
 	int _height = 0;
@@ -95,7 +96,6 @@ SpeedSliderItem::SpeedSliderItem(
 	rpl::producer<float64> value)
 : Ui::Menu::ItemBase(parent, st.dropdown.menu)
 , _slider(base::make_unique_q<Ui::MediaSlider>(this, st.slider))
-, _dummyAction(new QAction(parent))
 , _st(st)
 , _height(st.sliderPadding.top()
 	+ st.dropdown.menu.itemStyle.font->height
@@ -125,7 +125,7 @@ SpeedSliderItem::SpeedSliderItem(
 
 	paintRequest(
 	) | rpl::on_next([=](const QRect &clip) {
-		auto p = Painter(this);
+		auto p = QPainter(this);
 
 		p.fillRect(clip, _st.dropdown.menu.itemBg);
 
@@ -186,7 +186,6 @@ public:
 		const style::MediaSpeedMenu &st,
 		MenuStepper &&descriptor);
 
-	not_null<QAction*> action() const override;
 	bool isEnabled() const override;
 
 protected:
@@ -202,7 +201,6 @@ private:
 	[[nodiscard]] float64 normalized(float64 value) const;
 
 	const style::MediaSpeedMenu &_st;
-	const not_null<QAction*> _dummyAction;
 	MenuStepper _descriptor;
 	Ui::Text::String _label;
 	QString _valueText;
@@ -225,7 +223,6 @@ StepperItem::StepperItem(
 	MenuStepper &&descriptor)
 : Ui::Menu::ItemBase(parent, st.dropdown.menu)
 , _st(st)
-, _dummyAction(new QAction(parent))
 , _descriptor(std::move(descriptor))
 , _height(st.sliderPadding.top()
 	+ st.dropdown.menu.itemStyle.font->height
@@ -294,7 +291,7 @@ StepperItem::StepperItem(
 
 	paintRequest(
 	) | rpl::on_next([=](const QRect &clip) {
-		auto p = Painter(this);
+		auto p = QPainter(this);
 		p.fillRect(clip, _st.dropdown.menu.itemBg);
 		p.setPen(_st.dropdown.menu.itemFg);
 		_label.drawLeftElided(
@@ -410,10 +407,6 @@ void StepperItem::wheelEvent(QWheelEvent *e) {
 	e->accept();
 }
 
-not_null<QAction*> StepperItem::action() const {
-	return _dummyAction;
-}
-
 bool StepperItem::isEnabled() const {
 	return false;
 }
@@ -514,7 +507,8 @@ void FillSpeedMenu(
 		auto action = base::make_unique_q<Ui::Menu::Action>(
 			menu,
 			st.dropdown.menu,
-			Ui::Menu::CreateAction(menu, text, [=] { callback(speed); }),
+			text,
+			[=] { callback(speed); },
 			&point.icon,
 			&point.icon);
 		const auto raw = action.get();
@@ -538,7 +532,7 @@ void FillSpeedMenu(
 			const auto chosen = EqualSpeeds(speed, now);
 			const auto overriden = chosen ? iconActive : icon;
 			raw->setIcon(overriden, overriden);
-			raw->action()->setEnabled(!chosen);
+			raw->setEnabled(!chosen);
 			check->setVisible(chosen);
 		}, raw->lifetime());
 		menu->addAction(std::move(action));
@@ -556,10 +550,6 @@ void SpeedSliderItem::setSliderValue(float64 speed) {
 	_slider->setValue(value);
 	_last = speed;
 	_changed.fire_copy(speed);
-}
-
-not_null<QAction*> SpeedSliderItem::action() const {
-	return _dummyAction;
 }
 
 bool SpeedSliderItem::isEnabled() const {
@@ -986,7 +976,8 @@ void OrderController::fillMenu(not_null<Ui::DropdownMenu*> menu) {
 			(active
 				? st::mediaPlayerOrderMenuActive
 				: st::mediaPlayerOrderMenu),
-			Ui::Menu::CreateAction(menu, fields.label, callback),
+			fields.label,
+			callback,
 			&(active ? fields.activeIcon : fields.icon),
 			&(active ? fields.activeIcon : fields.icon)));
 	};
@@ -1277,10 +1268,8 @@ void SpeedController::fillMenu(not_null<Ui::DropdownMenu*> menu) {
 		auto action = base::make_unique_q<Ui::Menu::Action>(
 			raw,
 			st.qualityMenu,
-			Ui::Menu::CreateAction(
-				raw,
-				text,
-				[=] { _changeQuality(quality); }),
+			text,
+			[=] { _changeQuality(quality); },
 			nullptr,
 			nullptr);
 		const auto rawAction = action.get();
@@ -1304,12 +1293,12 @@ void SpeedController::fillMenu(not_null<Ui::DropdownMenu*> menu) {
 			const auto chosen = now.manual
 				? (now == quality)
 				: (!quality.height && !quality.original);
-			rawAction->action()->setEnabled(!chosen);
+			rawAction->setEnabled(!chosen);
 			if (!quality.height && !quality.original) {
 				const auto suffix = now.manual
 					? QString()
 					: u"\t%1p"_q.arg(now.height);
-				rawAction->action()->setText(automatic + suffix);
+				rawAction->setText(automatic + suffix);
 			}
 			check->setVisible(chosen);
 		}, rawAction->lifetime());

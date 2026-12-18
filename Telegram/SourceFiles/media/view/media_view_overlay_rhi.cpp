@@ -9,14 +9,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0) && !defined DESKTOP_APP_DISABLE_PRIVATE_QT_API
 
-#include "ui/rhi/rhi_shader.h"
-#include "ui/painter.h"
+#include "base/debug_log.h"
 #include "data/data_peer_values.h"
 #include "media/streaming/media_streaming_common.h"
 #include "media/view/media_view_video_stream.h"
 #include "calls/group/calls_group_viewport.h"
 #include "platform/platform_overlay_widget.h"
-#include "base/debug_log.h"
+#include "ui/rhi/rhi_shader.h"
+#include "ui/painter.h"
+
+#include "styles/style_basic.h"
 #include "styles/style_media_view.h"
 
 #include <rhi/qrhi.h>
@@ -29,43 +31,43 @@ using namespace Ui::GL;
 // The NDC Y flip stays at offset 12 in every block, see NdcFlipY().
 struct ImageUniforms {
 	float viewport[2];
-	float g_opacity;
-	float flipY;
+	float g_opacity = 0.;
+	float flipY = 0.;
 };
 static_assert(sizeof(ImageUniforms) % 16 == 0);
 
 struct ContentUniforms {
 	float viewport[2];
-	float fragCoordYUp;
-	float flipY;
+	float fragCoordYUp = 0.;
+	float flipY = 0.;
 	float shadowTopRect[4];
 	float shadowBottomSkipOpacityFullFade[4];
 	float roundRect[4];
-	float roundRadius;
-	float brightness;
+	float roundRadius = 0.;
+	float brightness = 0.;
 	float _pad1[2];
 };
 static_assert(sizeof(ContentUniforms) == 80);
 
 struct TransparentContentUniforms {
 	float viewport[2];
-	float fragCoordYUp;
-	float flipY;
+	float fragCoordYUp = 0.;
+	float flipY = 0.;
 	float shadowTopRect[4];
 	float shadowBottomSkipOpacityFullFade[4];
 	float transparentBg[4];
 	float transparentFg[4];
-	float transparentSize;
+	float transparentSize = 0.;
 	float _pad1[3];
 };
 static_assert(sizeof(TransparentContentUniforms) == 96);
 
 struct RoundedCornersUniforms {
 	float viewport[2];
-	float fragCoordYUp;
-	float flipY;
+	float fragCoordYUp = 0.;
+	float flipY = 0.;
 	float roundRect[4];
-	float roundRadius;
+	float roundRadius = 0.;
 	float _pad1[3];
 };
 static_assert(sizeof(RoundedCornersUniforms) == 48);
@@ -167,6 +169,16 @@ void OverlayWidget::RendererRhi::initialize(
 		QRhiSampler::ClampToEdge,
 		QRhiSampler::ClampToEdge);
 	if (!_sampler->create()) {
+		return;
+	}
+
+	_mipmapSampler = rhi->newSampler(
+		QRhiSampler::Linear,
+		QRhiSampler::Linear,
+		QRhiSampler::Linear,
+		QRhiSampler::ClampToEdge,
+		QRhiSampler::ClampToEdge);
+	if (!_mipmapSampler->create()) {
 		return;
 	}
 
@@ -516,8 +528,15 @@ void OverlayWidget::RendererRhi::render(
 	if (!rhi || rhi->isDeviceLost() || !rt || !cb) {
 		return;
 	}
+	const auto clear = [&] {
+		// Still clear the backing texture: leaving it untouched would
+		// composite stale or uninitialized GPU memory into the window.
+		cb->beginPass(rt, QColor(0, 0, 0, 0), { 1.0f, 0 });
+		cb->endPass();
+	};
 	initialize(rhi, rt, cb);
 	if (!_initialized) {
+		clear();
 		return;
 	}
 	const auto guard = gsl::finally([&] {
@@ -526,10 +545,7 @@ void OverlayWidget::RendererRhi::render(
 		}
 	});
 	if (_owner->_hideWorkaround) {
-		// Still clear the backing texture: leaving it untouched would
-		// composite stale or uninitialized GPU memory into the window.
-		cb->beginPass(rt, QColor(0, 0, 0, 0), { 1.0f, 0 });
-		cb->endPass();
+		clear();
 		return;
 	}
 	_rhi = rhi;
@@ -563,6 +579,7 @@ void OverlayWidget::RendererRhi::render(
 
 	_owner->paint(this);
 	if (!_initialized) {
+		clear();
 		return;
 	}
 
@@ -601,6 +618,7 @@ void OverlayWidget::RendererRhi::render(
 		blackImage.fill(Qt::black);
 		auto *blackTex = acquirePoolTexture(QSize(1, 1));
 		if (!blackTex) {
+			clear();
 			return;
 		}
 		_rub->uploadTexture(
@@ -622,14 +640,14 @@ void OverlayWidget::RendererRhi::render(
 	// The window is translucent, so the pass must clear with the actual
 	// (premultiplied) background color: clearing with transparent black
 	// leaves the window see-through wherever no quad covers a pixel.
-	const auto clear = rhiClearColor();
+	const auto clearColor = rhiClearColor();
 	cb->beginPass(
 		rt,
 		QColor::fromRgbF(
-			clear.redF() * clear.alphaF(),
-			clear.greenF() * clear.alphaF(),
-			clear.blueF() * clear.alphaF(),
-			clear.alphaF()),
+			clearColor.redF() * clearColor.alphaF(),
+			clearColor.greenF() * clearColor.alphaF(),
+			clearColor.blueF() * clearColor.alphaF(),
+			clearColor.alphaF()),
 		{ 1.0f, 0 },
 		_rub);
 	_rub = nullptr;
@@ -763,9 +781,9 @@ void OverlayWidget::RendererRhi::releaseResources() {
 	_usingExternalVideoTextures = false;
 	_trackFrameIndex = -1;
 	_streamedIndex = 0;
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	_metalTextureCache.flush();
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 
 	delete _placeholderTexture;
 	_placeholderTexture = nullptr;
@@ -778,6 +796,8 @@ void OverlayWidget::RendererRhi::releaseResources() {
 	_uniformBuffer = nullptr;
 	delete _sampler;
 	_sampler = nullptr;
+	delete _mipmapSampler;
+	_mipmapSampler = nullptr;
 
 	_initialized = false;
 }
@@ -860,7 +880,7 @@ void OverlayWidget::RendererRhi::drawTexturedQuad(
 
 void OverlayWidget::RendererRhi::paintUsingRaster(
 		QRect rect,
-		Fn<void(Painter&)> method,
+		Fn<void(QPainter&)> method,
 		bool transparent,
 		float opacity) {
 	if (!_initialized) {
@@ -874,7 +894,7 @@ void OverlayWidget::RendererRhi::paintUsingRaster(
 	raster.setDevicePixelRatio(_ifactor);
 	raster.fill(Qt::transparent);
 	{
-		auto painter = Painter(&raster);
+		auto painter = QPainter(&raster);
 		method(painter);
 	}
 
@@ -1107,7 +1127,9 @@ void OverlayWidget::RendererRhi::drawContentQuad(
 			1,
 			QRhiShaderResourceBinding::FragmentStage,
 			contentTexture,
-			_sampler),
+			((contentTexture->flags() & QRhiTexture::MipMapped)
+				? _mipmapSampler
+				: _sampler)),
 		QRhiShaderResourceBinding::sampledTexture(
 			2,
 			QRhiShaderResourceBinding::FragmentStage,
@@ -1203,7 +1225,7 @@ void OverlayWidget::RendererRhi::paintTransformedVideoFrame(
 
 	if (upload) {
 		auto zeroCopied = false;
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 		if (nativeTexture && data.nativeFrame
 			&& data.nativeFrame->pixelBuffer) {
 			if (_metalTextureCache.createTexturesFromPixelBuffer(
@@ -1219,7 +1241,7 @@ void OverlayWidget::RendererRhi::paintTransformedVideoFrame(
 				return;
 			}
 		}
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 		if (!zeroCopied) {
 		if (_usingExternalVideoTextures) {
 			delete _yTexture;
@@ -1232,9 +1254,9 @@ void OverlayWidget::RendererRhi::paintTransformedVideoFrame(
 			_uvTexture = nullptr;
 			_lumaSize = QSize();
 			_chromaSize = QSize();
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 			_metalTextureCache.flush();
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 		}
 		if (!yuv || yuv->size.isEmpty()) {
 			return;
@@ -1600,9 +1622,16 @@ void OverlayWidget::RendererRhi::paintTransformedStaticContent(
 		if (!_rgbaTextures[index]
 			|| _rgbaSizes[index] != image.size()) {
 			delete _rgbaTextures[index];
+			const auto flags = _rhi->isFeatureSupported(
+				QRhi::NPOTTextureRepeat)
+				? (QRhiTexture::MipMapped
+					| QRhiTexture::UsedWithGenerateMips)
+				: QRhiTexture::Flags();
 			_rgbaTextures[index] = _rhi->newTexture(
 				QRhiTexture::BGRA8,
-				image.size());
+				image.size(),
+				1,
+				flags);
 			if (!_rgbaTextures[index]->create()) {
 				_initialized = false;
 				return;
@@ -1614,6 +1643,9 @@ void OverlayWidget::RendererRhi::paintTransformedStaticContent(
 			QRhiTextureUploadDescription(
 				QRhiTextureUploadEntry(0, 0,
 					QRhiTextureSubresourceUploadDescription(image))));
+		if (_rgbaTextures[index]->flags() & QRhiTexture::MipMapped) {
+			_rub->generateMips(_rgbaTextures[index]);
+		}
 		_cacheKeys[index] = cacheKey;
 	}
 
@@ -1669,17 +1701,18 @@ void OverlayWidget::RendererRhi::paintRadialLoading(
 	if (!_initialized) {
 		return;
 	}
-	paintUsingRaster(inner, [&](Painter &p) {
+	const auto paintContent = [&](QPainter &p) {
 		const auto newInner = QRect(QPoint(), inner.size());
 		_owner->paintRadialLoadingContent(p, newInner, radial, radialOpacity);
-	}, true);
+	};
+	paintUsingRaster(inner, paintContent, true);
 }
 
 void OverlayWidget::RendererRhi::paintThemePreview(QRect outer) {
 	if (!_initialized) {
 		return;
 	}
-	paintUsingRaster(outer, [&](Painter &p) {
+	paintUsingRaster(outer, [&](QPainter &p) {
 		const auto newOuter = QRect(QPoint(), outer.size());
 		_owner->paintThemePreviewContent(p, newOuter, newOuter);
 	});
@@ -1691,41 +1724,45 @@ void OverlayWidget::RendererRhi::paintDocumentBubble(
 	if (!_initialized) {
 		return;
 	}
-	paintUsingRaster(outer, [&](Painter &p) {
+	const auto paintContent = [&](QPainter &p) {
 		const auto newOuter = QRect(QPoint(), outer.size());
 		const auto newIcon = icon.translated(-outer.topLeft());
 		_owner->paintDocumentBubbleContent(p, newOuter, newIcon, newOuter);
-	}, true);
+	};
+	paintUsingRaster(outer, paintContent, true);
 }
 
 void OverlayWidget::RendererRhi::paintSaveMsg(QRect outer) {
 	if (!_initialized) {
 		return;
 	}
-	paintUsingRaster(outer, [&](Painter &p) {
+	const auto paintContent = [&](QPainter &p) {
 		const auto newOuter = QRect(QPoint(), outer.size());
 		_owner->paintSaveMsgContent(p, newOuter, newOuter);
-	}, true);
+	};
+	paintUsingRaster(outer, paintContent, true);
 }
 
 void OverlayWidget::RendererRhi::paintChapter(QRect outer) {
 	if (!_initialized) {
 		return;
 	}
-	paintUsingRaster(outer, [&](Painter &p) {
+	const auto paintContent = [&](QPainter &p) {
 		const auto newOuter = QRect(QPoint(), outer.size());
 		_owner->paintChapterContent(p, newOuter, newOuter);
-	}, true);
+	};
+	paintUsingRaster(outer, paintContent, true);
 }
 
 void OverlayWidget::RendererRhi::paintSpeedBoost(QRect outer) {
 	if (!_initialized) {
 		return;
 	}
-	paintUsingRaster(outer, [&](Painter &p) {
+	const auto paintContent = [&](QPainter &p) {
 		const auto newOuter = QRect(QPoint(), outer.size());
 		_owner->paintSpeedBoostContent(p, newOuter, newOuter);
-	}, true);
+	};
+	paintUsingRaster(outer, paintContent, true);
 }
 
 auto OverlayWidget::RendererRhi::controlMeta(Over control) const
@@ -1911,10 +1948,11 @@ void OverlayWidget::RendererRhi::paintFooter(
 	if (outer.isEmpty() || opacity <= 0.) {
 		return;
 	}
-	paintUsingRaster(outer, [&](Painter &p) {
+	const auto paintContent = [&](QPainter &p) {
 		const auto newOuter = QRect(QPoint(), outer.size());
 		_owner->paintFooterContent(p, newOuter, newOuter, opacity);
-	}, true);
+	};
+	paintUsingRaster(outer, paintContent, true);
 }
 
 void OverlayWidget::RendererRhi::paintCaption(
@@ -1926,10 +1964,11 @@ void OverlayWidget::RendererRhi::paintCaption(
 	if (outer.isEmpty() || opacity <= 0.) {
 		return;
 	}
-	paintUsingRaster(outer, [&](Painter &p) {
+	const auto paintContent = [&](QPainter &p) {
 		const auto newOuter = QRect(QPoint(), outer.size());
 		_owner->paintCaptionContent(p, newOuter, newOuter, opacity);
-	}, true);
+	};
+	paintUsingRaster(outer, paintContent, true);
 }
 
 void OverlayWidget::RendererRhi::paintGroupThumbs(
@@ -1941,10 +1980,11 @@ void OverlayWidget::RendererRhi::paintGroupThumbs(
 	if (outer.isEmpty() || opacity <= 0.) {
 		return;
 	}
-	paintUsingRaster(outer, [&](Painter &p) {
+	const auto paintContent = [&](QPainter &p) {
 		const auto newOuter = QRect(QPoint(), outer.size());
 		_owner->paintGroupThumbsContent(p, newOuter, newOuter, opacity);
-	}, true);
+	};
+	paintUsingRaster(outer, paintContent, true);
 }
 
 void OverlayWidget::RendererRhi::paintRoundedCorners(int radius) {

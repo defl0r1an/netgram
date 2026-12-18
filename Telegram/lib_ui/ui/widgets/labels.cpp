@@ -195,11 +195,11 @@ void LabelSimple::setText(const QString &value, bool *outTextChanged) {
 }
 
 void LabelSimple::paintEvent(QPaintEvent *e) {
-	Painter p(this);
+	auto p = QPainter(this);
 
 	p.setFont(_st.font);
 	p.setPen(_st.textFg);
-	p.drawTextLeft(0, 0, width(), _text, _textWidth);
+	Ui::DrawTextLeft(p, 0, 0, width(), _text, _textWidth);
 }
 
 FlatLabel::FlatLabel(
@@ -645,13 +645,13 @@ void FlatLabel::keyPressEvent(QKeyEvent *e) {
 			copySelectedText();
 			e->accept();
 		}
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
 	} else if (e->key() == Qt::Key_E && e->modifiers().testFlag(Qt::ControlModifier)) {
 		auto selection = _selection.empty() ? (_contextMenu ? _savedSelection : _selection) : _selection;
 		if (!selection.empty()) {
 			TextUtilities::SetClipboardText(_text.toTextForMimeData(selection), QClipboard::FindBuffer);
 		}
-#endif // Q_OS_MAC
+#endif // Q_OS_MACOS
 	}
 }
 
@@ -1087,14 +1087,13 @@ void FlatLabel::paintEvent(QPaintEvent *e) {
 		return;
 	}
 
-	Painter p(this);
+	auto p = QPainter(this);
 	p.setOpacity(_opacity);
 	if (_textColorOverride) {
 		p.setPen(*_textColorOverride);
 	} else {
 		p.setPen(_st.textFg);
 	}
-	p.setTextPalette(_st.palette);
 	const auto textWidth = _textWidth
 		? _textWidth
 		: (width() - _st.margin.left() - _st.margin.right());

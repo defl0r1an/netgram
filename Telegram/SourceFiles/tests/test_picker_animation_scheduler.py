@@ -70,7 +70,7 @@ def test_gif_animation_work_is_outside_paint():
     source = read("SourceFiles/inline_bots/inline_bot_layout_internal.cpp")
     paint = function_body(
         source,
-        "void Gif::paint(Painter &p, const QRect &clip, const PaintContext *context) const")
+        "void Gif::paint(QPainter &p, const QRect &clip, const PaintContext *context) const")
     prepare = function_body(source, "void Gif::prepareAnimation(")
 
     assert "automaticLoad(" not in paint
