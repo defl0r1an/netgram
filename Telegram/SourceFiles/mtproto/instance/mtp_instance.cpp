@@ -329,6 +329,9 @@ public:
 	void ping();
 	void cancel(mtpRequestId requestId);
 	[[nodiscard]] int32 state(mtpRequestId requestId); // < 0 means waiting for such count of ms
+	void killSessionsByShift(int shift);
+	[[nodiscard]] bool killSessionIfIdle(ShiftedDcId shiftedDcId);
+	[[nodiscard]] rpl::producer<mtpRequestId> floodDelayedRequests() const;
 	void killSession(ShiftedDcId shiftedDcId);
 	void stopSession(ShiftedDcId shiftedDcId);
 	void reInitConnection(DcId dcId);
@@ -504,6 +507,7 @@ private:
 	Fn<void(ShiftedDcId shiftedDcId, int32 state)> _stateChangedHandler;
 	Fn<void(ShiftedDcId shiftedDcId)> _sessionResetHandler;
 
+	rpl::event_stream<mtpRequestId> _floodDelayedRequests;
 	rpl::event_stream<mtpRequestId> _nonPremiumDelayedRequests;
 	rpl::event_stream<> _frozenErrorReceived;
 
@@ -978,6 +982,37 @@ int32 Instance::Private::state(mtpRequestId requestId) {
 	}
 	const auto session = getSession(-requestId);
 	return session->requestState(0);
+}
+
+void Instance::Private::killSessionsByShift(int shift) {
+	Expects(shift > 0);
+
+	auto selected = std::vector<ShiftedDcId>();
+	for (const auto &[shiftedDcId, session] : _sessions) {
+		if (GetDcIdShift(shiftedDcId) == shift) {
+			selected.push_back(shiftedDcId);
+		}
+	}
+	for (const auto shiftedDcId : selected) {
+		killSession(shiftedDcId);
+	}
+}
+
+bool Instance::Private::killSessionIfIdle(ShiftedDcId shiftedDcId) {
+	if (!findSession(shiftedDcId)) {
+		return true;
+	}
+	for (const auto requestId : _requests.requestsForDc(shiftedDcId)) {
+		if (!_authImportRequests.contains(requestId)) {
+			return false;
+		}
+	}
+	killSession(shiftedDcId);
+	return true;
+}
+
+rpl::producer<mtpRequestId> Instance::Private::floodDelayedRequests() const {
+	return _floodDelayedRequests.events();
 }
 
 void Instance::Private::killSession(ShiftedDcId shiftedDcId) {
@@ -1733,6 +1768,9 @@ bool Instance::Private::handleRetryError(
 
 	checkDelayedRequests();
 
+	if (retry.delay != details::DefaultRpcErrorRetry::Delay::Backoff) {
+		_floodDelayedRequests.fire_copy(requestId);
+	}
 	if (nonPremiumDelay) {
 		_nonPremiumDelayedRequests.fire_copy(requestId);
 	}
@@ -2257,6 +2295,18 @@ void Instance::cancel(mtpRequestId requestId) {
 
 int32 Instance::state(mtpRequestId requestId) { // < 0 means waiting for such count of ms
 	return _private->state(requestId);
+}
+
+void Instance::killSessionsByShift(int shift) {
+	_private->killSessionsByShift(shift);
+}
+
+bool Instance::killSessionIfIdle(ShiftedDcId shiftedDcId) {
+	return _private->killSessionIfIdle(shiftedDcId);
+}
+
+rpl::producer<mtpRequestId> Instance::floodDelayedRequests() const {
+	return _private->floodDelayedRequests();
 }
 
 void Instance::killSession(ShiftedDcId shiftedDcId) {

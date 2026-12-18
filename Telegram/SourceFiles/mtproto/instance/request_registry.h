@@ -60,6 +60,7 @@ public:
 	void registerRequest(mtpRequestId requestId, ShiftedDcId shiftedDcId);
 	[[nodiscard]] std::optional<ShiftedDcId> queryDc(
 		mtpRequestId requestId) const;
+	[[nodiscard]] std::vector<mtpRequestId> requestsForDc(ShiftedDcId shiftedDcId) const;
 	[[nodiscard]] std::optional<ShiftedDcId> changeDc(
 		mtpRequestId requestId,
 		DcId newdc);
