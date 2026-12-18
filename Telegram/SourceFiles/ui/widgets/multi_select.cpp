@@ -245,9 +245,6 @@ void Item::paintDeleteButton(
 		const auto rect = style::rtlrect(
 			x, y, _st.height, _st.height, outerWidth);
 		AyuUserpic::PaintShape(p, rect);
-		auto hq = PainterHighQualityEnabler(p);
-		p.drawEllipse(
-			style::rtlrect(x, y, _st.height, _st.height, outerWidth));
 	}
 
 	CrossAnimation::paint(
