@@ -1144,6 +1144,40 @@ void SetDefaultStatus(
 	}
 }
 
+// netgram: the "Check for updates" button always answers (tester report 2026-12-17: "I press it and nothing
+// happens"): besides the status line under the toggle, a toast says what the check found.
+void ManualUpdateCheck(base::weak_ptr<Window::SessionController> weak) {
+	Core::UpdateChecker checker;
+	const auto toast = [=](const QString &text) {
+		if (const auto strong = weak.get()) {
+			strong->window().showToast(text);
+		} else if (const auto active = Core::App().activePrimaryWindow()) {
+			active->showToast(text);
+		}
+	};
+	if (checker.state() == Core::UpdateChecker::State::Download) {
+		toast(tr::lng_netgram_check_loading(tr::now));
+		return;
+	} else if (checker.state() == Core::UpdateChecker::State::Ready) {
+		toast(tr::lng_netgram_check_ready(tr::now));
+	}
+	static auto lifetime = rpl::lifetime();
+	lifetime.destroy();
+	rpl::merge(
+		checker.isLatest() | rpl::map([] { return 0; }),
+		checker.failed() | rpl::map([] { return 1; }),
+		checker.progress() | rpl::map([](auto&&) { return 2; })
+	) | rpl::take(1) | rpl::on_next([=](int result) {
+		toast((result == 0)
+			? tr::lng_netgram_check_latest(tr::now)
+			: (result == 1)
+			? tr::lng_netgram_check_failed(tr::now)
+			: tr::lng_netgram_check_found(tr::now));
+	}, lifetime);
+	toast(tr::lng_netgram_check_checking(tr::now));
+	checker.checkNow();
+}
+
 void SubscribeToUpdateChecker(
 		const Core::UpdateChecker &checker,
 		not_null<Ui::SlideWrap<Ui::VerticalLayout>*> options,
@@ -1253,10 +1287,10 @@ void BuildUpdateSection(SectionBuilder &builder, bool atTop) {
 			.id = u"advanced/check_update"_q,
 			.title = tr::lng_settings_check_now(),
 			.st = &st::settingsButtonNoIcon,
-			.onClick = [] {
-				Core::UpdateChecker checker;
-				cSetLastUpdateCheck(0);
-				checker.start();
+			.onClick = [weak = builder.controller()
+				? base::make_weak(builder.controller())
+				: base::weak_ptr<Window::SessionController>()] {
+				ManualUpdateCheck(weak);
 			},
 			.keywords = { u"check"_q, u"update"_q, u"version"_q },
 		});
@@ -1566,10 +1600,7 @@ void SetupUpdate(not_null<Ui::VerticalLayout*> container) {
 	SetDefaultStatus(checker, texts, downloading, update, version);
 
 	check->addClickHandler([] {
-		Core::UpdateChecker checker;
-
-		cSetLastUpdateCheck(0);
-		checker.start();
+		ManualUpdateCheck(base::weak_ptr<Window::SessionController>());
 	});
 	update->addClickHandler([] {
 		if (!Core::UpdaterDisabled()) {

@@ -56,6 +56,7 @@ struct State final {
 	Ui::Animations::Simple animation;
 	std::optional<FilterId> lastFilterId = std::nullopt;
 	rpl::lifetime rebuildLifetime;
+	int fillWidth = 0;
 	rpl::lifetime reorderLifetime;
 	base::unique_qptr<Ui::PopupMenu> menu;
 
@@ -579,6 +580,12 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 		scroll->resize(w, h);
 		container->resize(w, h);
 		wrap->resize(w, h);
+		// netgram: the tabs fill the whole width when they fit.
+		if (w != state->fillWidth) {
+			state->fillWidth = w;
+			slider->setFillWidth(w);
+			slider->fitWidthToSections();
+		}
 	}, wrap->lifetime());
 
 	if (handleKeyboardSwitch) {

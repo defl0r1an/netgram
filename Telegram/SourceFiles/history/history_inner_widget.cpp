@@ -584,24 +584,16 @@ HistoryInner::HistoryInner(
 						const auto m = mapPointToItem(point, view);
 						const auto inside = view->pointState(m) != PointState::Outside;
 						const auto media = view->data()->media();
+						if (media && media->ttlSeconds()) {
+							return;
+						}
 						if (inside && media) {
 							if (const auto preview = media->document()) {
-								if (!preview->sticker()) {
-									if (const auto mediaView = preview->activeMediaView()) {
-										const auto previewState = Data::VideoPreviewState(mediaView.get());
-										if (!previewState.loaded()) {
-											preview->loadVideoThumbnail(view->data()->fullId());
-											preview->loadThumbnail(view->data()->fullId());
-											return;
-										}
-									}
-								}
-
 								_wasForceClickPreview = _controller->uiShow()->showMediaPreview(
 									preview->sticker() ? preview->stickerSetOrigin() : view->data()->fullId(), preview);
 							} else if (const auto previewPhoto = media->photo()) {
 								_wasForceClickPreview =
-									_controller->uiShow()->showMediaPreview(Data::FileOrigin(), previewPhoto);
+									_controller->uiShow()->showMediaPreview(Data::FileOrigin(view->data()->fullId()), previewPhoto);
 							}
 
 							if (!_wasForceClickPreview) {

@@ -97,8 +97,121 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_info.h"
 
 
+#include "ayu/features/filters/filters_controller.h"
+#include "base/unixtime.h"
+#include "dialogs/dialogs_main_list.h"
+#include "dialogs/dialogs_indexed_list.h"
+#include "dialogs/dialogs_row.h"
+#include "history/history.h"
+#include "history/history_item.h"
+#include "history/view/history_view_element.h"
+#include "ui/layers/generic_box.h"
+#include "ui/widgets/buttons.h"
+#include "ui/widgets/checkbox.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/labels.h"
+#include "ui/wrap/vertical_layout.h"
+#include "styles/style_boxes.h"
+#include "styles/style_layers.h"
+#include <algorithm>
+
 namespace Window {
 namespace {
+
+void ShowNetgramNews(not_null<SessionController*> controller) {
+	controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(tr::lng_netgram_news());
+		box->setMaxHeight(st::boxMaxListHeight);
+		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+		const auto search = box->addRow(object_ptr<Ui::InputField>(
+			box, st::defaultInputField, tr::lng_netgram_news_search()),
+			st::boxRowPadding);
+		const auto unread = box->addRow(object_ptr<Ui::Checkbox>(
+			box, tr::lng_netgram_news_unread(tr::now)), st::boxRowPadding);
+		const auto media = box->addRow(object_ptr<Ui::Checkbox>(
+			box, tr::lng_netgram_news_media(tr::now)), st::boxRowPadding);
+		const auto list = box->addRow(object_ptr<Ui::VerticalLayout>(box));
+		const auto weak = base::make_weak(controller);
+		// Keep only ids while the box is open. Resolve them again after edits or deletions.
+		struct Entry {
+			TimeId date;
+			FullMsgId id;
+		};
+		const auto posts = box->lifetime().make_state<std::vector<Entry>>();
+		for (const auto &row : controller->session().data().chatsList()->indexed()->all()) {
+			const auto history = row->history();
+			if (!history || !history->peer->isBroadcast()) {
+				continue;
+			}
+			const auto append = [=](not_null<HistoryItem*> item) {
+				if (item->isRegular() && !item->isService() && !item->isSponsored()) {
+					posts->push_back({ item->date(), item->fullId() });
+				}
+			};
+			const auto start = posts->size();
+			for (const auto &block : history->blocks) {
+				for (const auto &view : block->messages) {
+					append(view->data());
+				}
+			}
+			if (start == posts->size()) {
+				if (const auto last = history->lastMessage()) {
+					append(last);
+				}
+			}
+		}
+		std::stable_sort(posts->begin(), posts->end(), [](const Entry &a, const Entry &b) {
+			return a.date > b.date;
+		});
+		const auto fill = [=] {
+			const auto strong = weak.get();
+			if (!strong) {
+				return;
+			}
+			list->clear();
+			const auto query = search->getLastText().trimmed();
+			auto count = 0;
+			for (const auto &post : *posts) {
+				const auto item = strong->session().data().message(post.id);
+				if (!item || item->isDeleted() || item->isDeletedBySender()
+					|| (unread->checked() && !item->unread(item->history()))
+					|| (media->checked() && !item->media())
+					|| FiltersController::filtered(item)) {
+					continue;
+				}
+				const auto name = item->history()->peer->name();
+				const auto text = item->originalText().text;
+				if (!name.contains(query, Qt::CaseInsensitive)
+					&& !text.contains(query, Qt::CaseInsensitive)) {
+					continue;
+				}
+				const auto title = base::unixtime::parse(post.date).toString(u"dd.MM HH:mm"_q)
+					+ u"  "_q + name + u" · "_q
+					+ (text.isEmpty() ? tr::lng_netgram_news_attachment(tr::now)
+						: text.left(180).simplified());
+				const auto button = list->add(object_ptr<Ui::SettingsButton>(
+					list, rpl::single(title), st::settingsButtonNoIcon));
+				button->setClickedCallback([=, id = post.id] {
+					box->closeBox();
+					if (const auto window = weak.get()) {
+						window->showPeerHistory(id.peer, SectionShow::Way::Forward, id.msg);
+					}
+				});
+				if (++count == 100) {
+					break;
+				}
+			}
+			if (!count) {
+				list->add(object_ptr<Ui::FlatLabel>(
+					list, tr::lng_netgram_news_empty(), st::boxLabel), st::boxRowPadding);
+			}
+		};
+		fill();
+		search->changes() | rpl::on_next(fill, box->lifetime());
+		unread->checkedChanges() | rpl::on_next(fill, box->lifetime());
+		media->checkedChanges() | rpl::on_next(fill, box->lifetime());
+	}));
+}
 
 constexpr auto kPlayStatusLimit = 12;
 
@@ -762,6 +875,11 @@ void MainMenu::setupMenu() {
 			if (which == Qt::LeftButton) {
 				controller->showNewChannel();
 			}
+		});
+
+		addAction(tr::lng_netgram_news(), { &st::menuIconChannel }
+		)->setClickedCallback([=] {
+			ShowNetgramNews(controller);
 		});
 
 		if (settings.showContactsInDrawer())

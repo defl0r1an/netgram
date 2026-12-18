@@ -6,6 +6,11 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_session.h"
+#include "settings.h"
+#include <QtCore/QDir>
+#include <QtCore/QSaveFile>
+#include <QtCore/QFile>
+#include <limits>
 
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
@@ -2829,6 +2834,13 @@ void Session::setPinnedFromEntryList(Dialogs::Key key, bool pinned) {
 	Expects(key.entry()->folderKnown());
 
 	const auto list = chatsListFor(key.entry())->pinned();
+	if (!pinned) {
+		// netgram: a pin kept on this device stays when the server's dialog
+		// says "not pinned" (the server refused it over the limit).
+		if (const auto history = key.history(); history && netgramLocalPin(history)) {
+			pinned = true;
+		}
+	}
 	if (pinned) {
 		list->addPinned(key);
 	} else {
@@ -2859,7 +2871,76 @@ void Session::applyPinnedChats(
 		});
 	}
 	chatsList(folder)->pinned()->applyList(this, list);
+	netgramApplyLocalPins(folder);
 	notifyPinnedDialogsOrderUpdated();
+}
+
+namespace {
+
+[[nodiscard]] QString NetgramLocalPinsPath(not_null<Main::Session*> session) {
+	return cWorkingDir()
+		+ u"tdata/netgram/local_pins_%1.txt"_q.arg(session->userId().bare);
+}
+
+} // namespace
+
+void Session::netgramLoadLocalPins() const {
+	if (_netgramLocalPinsLoaded) {
+		return;
+	}
+	_netgramLocalPinsLoaded = true;
+	auto file = QFile(NetgramLocalPinsPath(_session));
+	if (!file.open(QIODevice::ReadOnly)) {
+		return;
+	}
+	while (!file.atEnd()) {
+		const auto line = file.readLine(64);
+		if (line.isNull() || line.size() > 22) {
+			break;
+		}
+		auto ok = false;
+		const auto value = line.trimmed().toULongLong(&ok);
+		if (ok && value) {
+			_netgramLocalPins.emplace(DeserializePeerId(value));
+		}
+	}
+}
+
+bool Session::netgramLocalPin(not_null<History*> history) const {
+	netgramLoadLocalPins();
+	return _netgramLocalPins.contains(history->peer->id);
+}
+
+void Session::netgramSetLocalPin(not_null<History*> history, bool pinned) {
+	netgramLoadLocalPins();
+	const auto id = history->peer->id;
+	const auto changed = pinned
+		? _netgramLocalPins.emplace(id).second
+		: _netgramLocalPins.remove(id);
+	if (!changed) {
+		return;
+	}
+	QDir().mkpath(cWorkingDir() + u"tdata/netgram"_q);
+	auto file = QSaveFile(NetgramLocalPinsPath(_session));
+	if (file.open(QIODevice::WriteOnly)) {
+		for (const auto &peerId : _netgramLocalPins) {
+			file.write(QByteArray::number(SerializePeerId(peerId)) + '\n');
+		}
+		file.commit();
+	}
+}
+
+void Session::netgramApplyLocalPins(Data::Folder *folder) {
+	netgramLoadLocalPins();
+	for (const auto &peerId : _netgramLocalPins) {
+		const auto history = historyLoaded(peerId);
+		if (history
+			&& history->folderKnown()
+			&& history->folder() == folder
+			&& !history->isPinnedDialog(FilterId())) {
+			chatsList(folder)->pinned()->addPinned(Dialogs::Key(history));
+		}
+	}
 }
 
 void Session::applyPinnedTopics(
@@ -2974,11 +3055,13 @@ bool Session::pinnedCanPin(
 		|| (i->always().size() < pinnedChatsLimit(filterId));
 }
 
-int Session::pinnedChatsLimit(Data::Folder *folder) const {
-	const auto limits = Data::PremiumLimits(_session);
-	return folder
-		? limits.dialogsFolderPinnedCurrent()
-		: limits.dialogsPinnedCurrent();
+// netgram: no client-side limit for pinned chats in the main list and the
+// archive (tester request 2026-12-17); a pin the server refuses stays on this
+// device (netgramSetLocalPin).
+constexpr auto kLocalPinnedChatsLimit = std::numeric_limits<int>::max();
+
+int Session::pinnedChatsLimit(Data::Folder *) const {
+	return kLocalPinnedChatsLimit;
 }
 
 int Session::pinnedChatsLimit(FilterId filterId) const {
@@ -3000,17 +3083,11 @@ int Session::pinnedChatsLimit(not_null<Data::SavedMessages*> saved) const {
 }
 
 rpl::producer<int> Session::maxPinnedChatsLimitValue(
-		Data::Folder *folder) const {
-	// Premium limit from appconfig.
-	// We always use premium limit in the MainList limit producer,
-	// because it slices the list to that limit. We don't want to slice
-	// premium-ly added chats from the pinned list because of sync issues.
-	return _session->appConfig().value(
-	) | rpl::map([folder, limits = Data::PremiumLimits(_session)] {
-		return folder
-			? limits.dialogsFolderPinnedPremium()
-			: limits.dialogsPinnedPremium();
-	});
+		Data::Folder *) const {
+	// netgram: the MainList slices its pinned list to this value, so it is
+	// the same no-limit value as pinnedChatsLimit (pins over Telegram's limit
+	// are kept on this device).
+	return rpl::single(kLocalPinnedChatsLimit);
 }
 
 rpl::producer<int> Session::maxPinnedChatsLimitValue(

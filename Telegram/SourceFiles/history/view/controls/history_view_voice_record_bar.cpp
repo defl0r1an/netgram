@@ -2999,11 +2999,12 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 			}));
 		}
 	} else if (type == StopType::Send) {
+		const auto generation = _sendGeneration;
 		if (_videoRecorder) {
 			const auto weak = base::make_weak(this);
 			_videoRecorder->hide([=](Ui::RoundVideoResult data) {
 				crl::on_main([=, data = std::move(data)]() mutable {
-					if (weak) {
+					if (weak && generation == _sendGeneration) {
 						window()->raise();
 						window()->activateWindow();
 						const auto options = Api::SendOptions{
@@ -3016,6 +3017,10 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 							this,
 							[=, this](Fn<void()> &&close)
 							{
+								if (generation != _sendGeneration) {
+									close();
+									return;
+								}
 								_sendVoiceRequests.fire({
 									.bytes = data.content,
 									//.waveform = {},
@@ -3044,6 +3049,9 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 			});
 		}
 		instance()->stop(crl::guard(this, [=](Result &&data) {
+			if (generation != _sendGeneration) {
+				return;
+			}
 			_pausedRawDuration = 0;
 			auto combined = mergeWithResumePrefix(
 				ToRoundVideoResult(std::move(data)));
@@ -3067,6 +3075,10 @@ void VoiceRecordBar::stopRecording(StopType type, bool ttlBeforeHide) {
 				this,
 				[=, this](Fn<void()> &&close)
 				{
+					if (generation != _sendGeneration) {
+						close();
+						return;
+					}
 					_sendVoiceRequests.fire({
 						.bytes = _data.content,
 						.waveform = _data.waveform,
@@ -3147,6 +3159,7 @@ void VoiceRecordBar::drawMessage(QPainter &p, float64 recordActive) {
 
 void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
 	if (isListenState()) {
+		const auto generation = _sendGeneration;
 		if (takeTTLState()) {
 			options.ttlSeconds = std::numeric_limits<int>::max();
 		}
@@ -3161,6 +3174,10 @@ void VoiceRecordBar::requestToSendWithOptions(Api::SendOptions options) {
 			this,
 			[=, this](Fn<void()> &&close)
 			{
+				if (generation != _sendGeneration) {
+					close();
+					return;
+				}
 				_sendVoiceRequests.fire({
 					.bytes = _data.content,
 					.waveform = _data.waveform,

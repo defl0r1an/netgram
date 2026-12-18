@@ -457,6 +457,9 @@ void TogglePinnedThread(
 
 	owner->setChatPinned(entry, FilterId(), isPinned);
 	if (const auto history = entry->asHistory()) {
+		if (!isPinned) {
+			owner->netgramSetLocalPin(history, false);
+		}
 		const auto flags = isPinned
 			? MTPmessages_ToggleDialogPin::Flag::f_pinned
 			: MTPmessages_ToggleDialogPin::Flag(0);
@@ -468,9 +471,29 @@ void TogglePinnedThread(
 			MTP_flags(flags),
 			peer
 		)).done([=] {
+			LOG(("netgram pins: toggleDialogPin %1 accepted."
+				).arg(isPinned ? u"pin"_q : u"unpin"_q));
+			if (isPinned) {
+				owner->netgramSetLocalPin(history, false);
+			}
 			owner->notifyPinnedDialogsOrderUpdated();
 			if (onToggled) {
 				onToggled();
+			}
+		}).fail([=, weak = base::make_weak(controller)](
+				const MTP::Error &error) {
+			// netgram: what the server says is logged (the "unlimited pins"
+			// question of 2026-12-17); a pin refused over the limit stays
+			// pinned on this device.
+			LOG(("netgram pins: toggleDialogPin %1 refused: %2."
+				).arg(isPinned ? u"pin"_q : u"unpin"_q
+				).arg(error.type()));
+			if (isPinned && history->isPinnedDialog(FilterId())
+				&& error.type() == u"PINNED_DIALOGS_TOO_MUCH"_q) {
+				owner->netgramSetLocalPin(history, true);
+				if (const auto strong = weak.get()) {
+					strong->showToast(tr::lng_netgram_local_pin(tr::now));
+				}
 			}
 		}).send();
 		if (isPinned) {

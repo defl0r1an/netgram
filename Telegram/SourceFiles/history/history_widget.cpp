@@ -3981,6 +3981,7 @@ void HistoryWidget::setHistory(History *history) {
 		return;
 	}
 	_e2eCloudHistoryLimit = 200;
+	_voiceRecordBar->invalidatePendingSend();
 	_pullToNext->setHistory(history);
 
 	const auto &settings = AyuSettings::getInstance();
@@ -6320,7 +6321,10 @@ void HistoryWidget::sendVoice(const VoiceToSend &data) {
 		return;
 	}
 
-	const auto withPaymentApproved = [=](int approved) {
+	const auto withPaymentApproved = [=, target = _history](int approved) {
+		if (_history != target) {
+			return;
+		}
 		auto copy = data;
 		copy.options.starsApproved = approved;
 		sendVoice(copy);
@@ -9256,10 +9260,9 @@ int HistoryWidget::countAutomaticScrollTop() {
 
 	if (const auto unread = _history->firstUnreadMessage()) {
 		const auto firstUnreadTop = _list->itemTop(unread);
-		const auto possibleUnreadBarTop = _scroll->scrollTopMax()
-			+ HistoryView::UnreadBar::height()
-			- HistoryView::UnreadBar::marginTop();
-		if (firstUnreadTop < possibleUnreadBarTop) {
+		const auto unreadNotNearBottom = firstUnreadTop
+			< _scroll->scrollTopMax() + _scroll->height() / 2;
+		if (unreadNotNearBottom) {
 			createUnreadBarAndResize();
 			if (_history->unreadBar() != nullptr) {
 				setMsgId(ShowAtUnreadMsgId);

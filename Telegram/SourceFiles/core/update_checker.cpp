@@ -1819,6 +1819,8 @@ public:
 	rpl::producer<> ready() const;
 
 	void start(bool forceWait);
+	// netgram: the "Check for updates" button (see the definition).
+	void checkNow();
 	void stop();
 	void test();
 
@@ -1861,6 +1863,7 @@ private:
 
 	bool _testing = false;
 	Action _action = Action::Waiting;
+	bool _manualCheck = false;
 	base::Timer _timer;
 	base::Timer _retryTimer;
 	rpl::event_stream<> _checking;
@@ -1999,13 +2002,36 @@ void Updater::stop() {
 	_action = Action::Waiting;
 }
 
+// netgram: the "Check for updates" button. start() returned silently when a check was already running, when
+// automatic updates were off and when an update was already loading or loaded: the button then did nothing
+// (tester report 2026-12-17). Here every case gives the settings page an event to show.
+void Updater::checkNow() {
+	if (_action == Action::Ready) {
+		_ready.fire({});
+		return;
+	} else if (_action == Action::Loading || _action == Action::Unpacking) {
+		return; // the page shows the download progress
+	} else if (_action == Action::Checking && _retryTimer.isActive()) {
+		_checking.fire({});
+		return;
+	}
+	cSetLastUpdateCheck(0);
+	_manualCheck = true;
+	start(false);
+	_manualCheck = false;
+	if (_action == Action::Waiting && !KSandbox::isFlatpak()) {
+		LOG(("Update Info: a manual check could not start."));
+		_failed.fire({});
+	}
+}
+
 void Updater::start(bool forceWait) {
 	if (cExeName().isEmpty()) {
 		return;
 	}
 
 	_timer.cancel();
-	if (!cAutoUpdate() || _action != Action::Waiting) {
+	if ((!cAutoUpdate() && !_manualCheck) || _action != Action::Waiting) {
 		return;
 	}
 
@@ -2248,6 +2274,10 @@ void UpdateChecker::start(bool forceWait) {
 
 void UpdateChecker::test() {
 	_updater->test();
+}
+
+void UpdateChecker::checkNow() {
+	_updater->checkNow();
 }
 
 void UpdateChecker::setMtproto(base::weak_ptr<Main::Session> session) {

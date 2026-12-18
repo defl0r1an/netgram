@@ -37,6 +37,7 @@ public:
 		Fn<bool()> paused);
 
 	void fitWidthToSections() override;
+	void setFillWidth(int width);
 	void setUnreadCount(int index, int unreadCount, bool muted);
 	void setTabsMode(ChatsFiltersTabsMode mode);
 	void setSectionIcons(std::vector<const style::internal::Icon*> icons);
@@ -104,6 +105,7 @@ private:
 	int _cachedBadgeHeight = 0;
 	int _lockedFrom = 0;
 	int _lockedFromX = 0;
+	int _fillWidth = 0;
 	bool _lockedPressed = false;
 	std::optional<Ui::RoundRect> _bar;
 	std::optional<Ui::RoundRect> _barActive;

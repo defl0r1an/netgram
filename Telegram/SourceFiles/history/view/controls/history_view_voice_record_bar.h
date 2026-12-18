@@ -102,6 +102,7 @@ public:
 
 	void setStartRecordingFilter(FilterCallback &&callback);
 	void setTTLFilter(FilterCallback &&callback);
+	void invalidatePendingSend() { ++_sendGeneration; }
 	void setPauseInsteadSend(bool pauseInsteadSend);
 
 	[[nodiscard]] bool isRecording() const;
@@ -185,6 +186,7 @@ private:
 	std::unique_ptr<ListenWrap> _listen;
 
 	Ui::RoundVideoResult _data;
+	uint64 _sendGeneration = 0;
 	Ui::RoundVideoResult _resumePrefixData;
 	int _resumePrefixSamples = 0;
 	int _resumeRawSamples = 0;
