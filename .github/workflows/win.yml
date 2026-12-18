@@ -257,7 +257,7 @@ jobs:
         run: |
           python %TBUILD%\%REPO_NAME%\Telegram\SourceFiles\tests\test_prepare_windows_batch.py
           if errorlevel 1 exit /b 1
-          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat skip-debug silent qt6
+          %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat skip-debug silent
 
       # Оставляет только результаты сборки и то немногое, что читают
       # последующие этапы: *.pc (configure ffmpeg ищет dav1d, opus и др.
@@ -428,7 +428,6 @@ jobs:
           rem ошибки в аннотации, которые видны без входа в GitHub.
           call configure.bat ^
           -G "Ninja Multi-Config" ^
-          qt6 ^
           %NETGRAM_API% ^
           %NETGRAM_PACKER% ^
           %NETGRAM_PREFLIGHT_CMAKE% ^

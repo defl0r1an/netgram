@@ -119,7 +119,8 @@ def test_mtproxy_progress_errors_and_success_are_reported():
 def test_windows_ci_builds_release_only():
     workflow = WIN_WORKFLOW.read_text(encoding="utf-8")
 
-    assert "win.bat skip-debug silent qt6" in workflow
+    assert "win.bat skip-debug silent\n" in workflow
+    assert "qt6 ^" not in workflow
     assert r"cmake --build ..\out --config Release --parallel" in workflow
     assert "netgram.exe" in workflow
     assert "Updater.exe" in workflow
