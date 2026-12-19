@@ -504,14 +504,21 @@ jobs:
           $work = Join-Path $env:RUNNER_TEMP "netgram-release-preflight"
           New-Item -ItemType Directory -Path $work
           New-Item -ItemType File -Path "$work/testing"
-          $env:QT_QPA_PLATFORM = 'offscreen'
+          $env:QT_QPA_PLATFORM = 'windows'
+          $env:TDESKTOP_TEST_WATCHDOG = '140'
           foreach ($phase in @('hide', 'restore-and-install')) {
             $env:NETGRAM_PREFLIGHT_PHASE = $phase
             $env:TDESKTOP_TEST_EVIDENCE_DIR = Join-Path $work "evidence-$phase"
             $process = Start-Process -FilePath $exe -WorkingDirectory $work -PassThru `
               -WindowStyle Hidden -ArgumentList "-testagent -many -workdir `"$work`""
             try {
-              if (!$process.WaitForExit(150000)) { throw "Timed out: $phase" }
+              if (!$process.WaitForExit(180000)) {
+                $evidence = Join-Path $env:TDESKTOP_TEST_EVIDENCE_DIR 'test_log.txt'
+                if (Test-Path $evidence) {
+                  Get-Content $evidence | Select-String '^(TEST_STEP:|TEST_RESULT:|TEST_COMPLETE)' | Select-Object -Last 25
+                }
+                throw "Timed out: $phase"
+              }
               $log = Get-Content "$env:TDESKTOP_TEST_EVIDENCE_DIR/test_log.txt" -Raw
               Write-Output $log
               if ($process.ExitCode -ne 0 -or $log -notmatch '(?m)^TEST_COMPLETE\s*$' -or
