@@ -56,6 +56,23 @@ def test_plugin_permissions():
         assert "IsLoginCodeChat" in section, entry
 
 
+def test_754_source_interfaces():
+    rounding = source(SRC / "ayu/ui/ayu_userpic.cpp")
+    assert "Ui::CachedCornersMasks(r)" in rounding
+    for name in ("history/view/media/history_view_photo.cpp", "ui/peer/video_userpic_player.cpp",
+                 "ui/controls/userpic_button.cpp"):
+        caller = source(SRC / name)
+        args = caller.split("AyuUserpic::ApplyFrameRounding(", 1)[1].split(");", 1)[0]
+        assert len(args.split(",")) == 3 and "roundingCorners" not in caller, name
+    tabs = source(SRC / "ui/widgets/chat_filters_tabs_strip.cpp")
+    assert "const Data::ChatFilters::Tabs &list" in tabs
+    seams = source(SRC / "test/test_l10n_seams.cpp")
+    for path in re.findall(r'#include "(mtproto/[^"]+)"', seams):
+        assert (SRC / path).is_file(), path
+    sending = source(SRC / "mtproto/session/private/send.cpp").split("void SessionPrivate::tryToSend()", 1)[1]
+    assert sending.index("Test::SendingScope(_instance)") < sending.index("sending.held()") < sending.index("_transport.connection()")
+
+
 def test_runtime_requires_sandbox():
     native = source(PLUGINS / "plugins.cpp")
     start = native.split("void Start() {", 1)[1].split("void Shutdown()", 1)[0]

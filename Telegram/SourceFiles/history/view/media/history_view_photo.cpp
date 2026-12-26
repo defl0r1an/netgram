@@ -761,7 +761,6 @@ bool Photo::paintUserpicFrame(
 		if (AyuUserpic::ShouldOverrideShape(shape)) {
 			AyuUserpic::ApplyFrameRounding(
 				request,
-				_streamed->roundingCorners,
 				_streamed->roundingMask,
 				size);
 		} else if (forum) {

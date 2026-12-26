@@ -80,11 +80,10 @@ QImage VideoUserpicPlayer::frame(
 	if (ayuOverride) {
 		AyuUserpic::ApplyFrameRounding(
 			request,
-			_roundingCorners,
 			_ellipseMask,
 			size);
 	} else if (broadcast) {
-		if (_monoforumMask.isNull()) {
+		if (_monoforumMask.size() != request.resize) {
 			_monoforumMask = Ui::MonoforumShapeMask(request.resize);
 		}
 	} else if (peer->isForum()) {

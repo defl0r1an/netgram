@@ -493,8 +493,7 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 				premiumFrom,
 				std::max(1, int(serverTabs) - maxLimit));
 		}
-		const auto orderChanged = [=](
-				const std::vector<Data::ChatFilter> &list) {
+		const auto orderChanged = [=](const Data::ChatFilters::Tabs &list) {
 			return trackActiveFilterAndUnreadAndReorder
 				&& !ranges::equal(
 					list,

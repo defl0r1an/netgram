@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/random.h"
 #include "base/qthelp_url.h"
 #include "base/unixtime.h"
+#include "test/test_l10n_seams.h"
 
 #include "base/platform/base_platform_info.h"
 
@@ -419,6 +420,10 @@ mtpMsgId SessionPrivate::placeToContainer(
 }
 
 void SessionPrivate::tryToSend() {
+	const auto sending = Test::SendingScope(_instance);
+	if (sending.held()) {
+		return;
+	}
 	DEBUG_LOG(("MTP Info: tryToSend for dc %1.").arg(_shiftedDcId));
 	if (!_transport.connection()) {
 		DEBUG_LOG(("MTP Info: not yet connected in dc %1.").arg(_shiftedDcId));
