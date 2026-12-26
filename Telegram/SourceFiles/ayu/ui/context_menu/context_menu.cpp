@@ -913,63 +913,73 @@ void AddReadUntilAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
 		return;
 	}
 
-	if (Netgram::Privacy::SendRead(readItem->history()->peer)) {
+	const auto peer = readItem->history()->peer;
+	if (Netgram::Privacy::SendRead(peer) || !Netgram::Privacy::SendRead(peer, true)) {
 		return;
 	}
 
+	const auto weak = base::make_weak(&peer->session());
+	const auto id = readItem->fullId();
 	menu->addAction(
 		tr::ayu_ReadUntilMenuText(tr::now),
-		[=]
-		{
-			readHistory(readItem);
-			const auto media = readItem->media();
+		[=] {
+			const auto session = weak.get();
+			const auto current = session ? session->data().message(id) : nullptr;
+			if (!current || current->isDeleted() || !Netgram::Privacy::SendRead(peer, true)) {
+				return;
+			}
+			readHistory(current);
+			const auto media = current->media();
 			if (media
 				&& media->ttlSeconds() <= 0
-				&& !readItem->out()) {
-				const auto ids = MTP_vector<MTPint>(1, MTP_int(readItem->id));
-				if (const auto channel = readItem->history()->peer->asChannel()) {
-					readItem->history()->session().api().request(
+				&& !current->out()) {
+				const auto ids = MTP_vector<MTPint>(1, MTP_int(current->id));
+				if (const auto channel = peer->asChannel()) {
+					session->api().request(
 						MTPchannels_ReadMessageContents(
 						channel->inputChannel(),
 						ids)).send();
 				} else {
-					readItem->history()->session().api().request(
+					session->api().request(
 						MTPmessages_ReadMessageContents(ids)
-					).done([=](const MTPmessages_AffectedMessages &result)
-					{
-						readItem->history()->session().api()
-							.applyAffectedMessages(
-							readItem->history()->peer,
-							result);
+					).done([=](const MTPmessages_AffectedMessages &result) {
+						session->api().applyAffectedMessages(peer, result);
 					}).send();
 				}
-				readItem->markContentsRead();
+				current->markContentsRead();
 			}
 		},
 		&st::menuIconShowInChat);
 }
 
 void AddBurnAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
-	if (!item->media() || item->media()->ttlSeconds() <= 0 || item->out() ||
-		!item->hasUnreadMediaFlag()) {
+	const auto peer = item->history()->peer;
+	if (!item->media() || item->media()->ttlSeconds() <= 0 || item->out()
+		|| !item->hasUnreadMediaFlag() || !Netgram::Privacy::SendRead(peer, true)) {
 		return;
 	}
 
+	const auto weak = base::make_weak(&peer->session());
+	const auto id = item->fullId();
 	menu->addAction(
 		tr::ayu_ExpireMediaContextMenuText(tr::now),
-		[=]
-		{
-			const auto ids = MTP_vector<MTPint>(1, MTP_int(item->id));
-
-			item->history()->session().api().request(MTPmessages_ReadMessageContents(
-					ids
-				)).done([=](const MTPmessages_AffectedMessages &result)
-				{
-					item->history()->session().api().applyAffectedMessages(
-						item->history()->peer,
-						result);
-					item->markContentsRead();
-				}).send();
+		[=] {
+			const auto session = weak.get();
+			const auto current = session ? session->data().message(id) : nullptr;
+			if (!current || current->isDeleted() || !current->media()
+				|| current->media()->ttlSeconds() <= 0 || !current->hasUnreadMediaFlag()
+				|| !Netgram::Privacy::SendRead(peer, true)) {
+				return;
+			}
+			const auto ids = MTP_vector<MTPint>(1, MTP_int(current->id));
+			session->api().request(MTPmessages_ReadMessageContents(
+				ids
+			)).done([=](const MTPmessages_AffectedMessages &result) {
+				session->api().applyAffectedMessages(peer, result);
+				if (const auto stillPresent = session->data().message(id)) {
+					stillPresent->markContentsRead();
+				}
+			}).send();
 		},
 		&st::menuIconTTL);
 }

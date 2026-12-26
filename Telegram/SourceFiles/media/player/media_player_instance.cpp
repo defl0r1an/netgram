@@ -1405,6 +1405,21 @@ void Instance::cancelSeeking(AudioMsgId::Type type) {
 	_seekingChanges.fire({ .seeking = Seeking::Cancel, .type = type });
 }
 
+void Instance::cancelSeekGesture(const AudioMsgId &track) {
+	const auto type = track.type();
+	const auto data = getData(type);
+	if (!data || data->seeking != track) {
+		return;
+	}
+	if (data->current == track) {
+		cancelSeeking(type);
+	} else {
+		// During trackChanged the new stream is already publishing its state.
+		data->seeking = AudioMsgId();
+		_seekingChanges.fire({ .seeking = Seeking::Cancel, .type = type });
+	}
+}
+
 void Instance::updatePlaybackSpeed() {
 	if (const auto data = getData(getActiveType())) {
 		if (!data->current.changeablePlaybackSpeed()) {

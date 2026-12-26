@@ -716,7 +716,7 @@ void EditCaptionBox::setInitialText() {
 		AyuSettings::getInstance().showCharacterCounterValue() | rpl::to_empty,
 		Data::AmPremiumValue(session) | rpl::to_empty
 	) | rpl::on_next([=] {
-		const auto count = Ui::ComputeFieldCharacterCount(_field);
+		const auto count = HistoryView::Controls::CountMessageCharacters(_field);
 		const auto remove = count
 			- Data::PremiumLimits(session).captionLengthCurrent();
 		counter->setLeft(remove > 0 ? remove : -count);

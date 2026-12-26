@@ -361,7 +361,7 @@ void MarkHistoryAsReadLocally(not_null<History*> history) {
 
 void readMentions(base::weak_ptr<Data::Thread> weakThread) {
 	const auto thread = weakThread.get();
-	if (!thread) {
+	if (!thread || !Netgram::Privacy::SendRead(thread->peer(), true)) {
 		return;
 	}
 	const auto peer = thread->peer();
@@ -387,7 +387,7 @@ void readMentions(base::weak_ptr<Data::Thread> weakThread) {
 
 void readReactions(base::weak_ptr<Data::Thread> weakThread) {
 	const auto thread = weakThread.get();
-	if (!thread) {
+	if (!thread || !Netgram::Privacy::SendRead(thread->peer(), true)) {
 		return;
 	}
 	const auto topic = thread->asTopic();
@@ -414,9 +414,13 @@ void readReactions(base::weak_ptr<Data::Thread> weakThread) {
 }
 
 void MarkAsReadThread(not_null<Data::Thread*> thread) {
-	const auto readHistoryNative = [&](const not_null<History*> history)
-	{
-		history->owner().histories().readInbox(history);
+	if (!Netgram::Privacy::SendRead(thread->peer(), true)) {
+		return;
+	}
+	const auto readHistoryNative = [](not_null<History*> history) {
+		history->owner().histories().readInbox(
+			history,
+			Data::Histories::ReadMode::ExplicitServer);
 	};
 	const auto sendReadMentions = [=](
 		const not_null<Data::Thread*> threadInner)
@@ -437,10 +441,13 @@ void MarkAsReadThread(not_null<Data::Thread*> thread) {
 					MarkAsReadThread(topic);
 				});
 		} else if (const auto topic = thread->asTopic()) {
-			topic->readTillEnd();
+			if (!topic->creating()) {
+				topic->replies()->readTillOnServer(topic->lastKnownServerMessageId());
+			}
 		} else if (const auto history = thread->asHistory()) {
 			readHistoryNative(history);
-			if (const auto migrated = history->migrateSibling()) {
+			if (const auto migrated = history->migrateSibling();
+					migrated && Netgram::Privacy::SendRead(migrated->peer, true)) {
 				readHistoryNative(migrated);
 			}
 		}
@@ -459,6 +466,9 @@ void MarkAsReadThread(not_null<Data::Thread*> thread) {
 
 void readHistory(not_null<HistoryItem*> message) {
 	const auto history = message->history();
+	if (!Netgram::Privacy::SendRead(history->peer, true)) {
+		return;
+	}
 	const auto tillId = message->id;
 
 	history->session().data().histories()

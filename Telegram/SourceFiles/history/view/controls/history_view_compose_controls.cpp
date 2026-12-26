@@ -3796,7 +3796,7 @@ void ComposeControls::fieldChanged() {
 	const auto ttlVisible = _ttlInfo && _ttlInfo->isVisible();
 	updateSendButtonType();
 	_hasSendText = _field->isVisible() && HasSendText(_field);
-	_fieldCharsCountManager.setCount(Ui::ComputeFieldCharacterCount(_field));
+	_fieldCharsCountManager.setCount(Controls::CountMessageCharacters(_field));
 	const auto commandShown = updateBotCommandShown();
 	const auto menuRefreshed = refreshBotMenuButton();
 	const auto likeShown = updateLikeShown();

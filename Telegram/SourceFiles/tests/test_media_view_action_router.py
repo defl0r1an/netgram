@@ -258,6 +258,11 @@ def test_frame_step_queue_waits_for_ready_and_cancels_on_restart():
     execute = function_body(source, "bool OverlayWidget::executeMediaViewAction(")
     cancel = function_body(source, "void OverlayWidget::cancelPendingFrameSteps()")
 
+    step = execute.split(".stepFrame =", 1)[1].split(".jumpChapter =", 1)[0]
+    assert "!_stories && !_streamed->instance.player().paused()" in step
+    assert "!videoShown()" in step and "_streamedQualityChangeFinished" in step
+    assert step.index("!_streamed->instance.player().active()") < step.index(
+        "playbackPauseResume()") < step.index("_frameStepPending = std::clamp(")
     assert "_frameStepPending = std::clamp(" in execute
     assert "-kFrameStepPendingLimit" in execute
     assert "_frameStepPending && !_frameStepThrottle.isActive()" in ready

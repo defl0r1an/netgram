@@ -196,23 +196,23 @@ void Histories::clearAll() {
 	_map.clear();
 }
 
-void Histories::readInbox(not_null<History*> history) {
+void Histories::readInbox(not_null<History*> history, ReadMode mode) {
 	DEBUG_LOG(("Reading: readInbox called."));
 	if (history->lastServerMessageKnown()) {
 		const auto last = history->lastServerMessage();
 		DEBUG_LOG(("Reading: last known, reading till %1."
 			).arg(last ? last->id.bare : 0));
-		readInboxTill(history, last ? last->id : 0);
+		readInboxTill(history, last ? last->id : 0, false, mode);
 		return;
 	} else if (history->loadedAtBottom()) {
 		if (const auto lastId = history->maxMsgId()) {
 			DEBUG_LOG(("Reading: loaded at bottom, maxMsgId %1."
 				).arg(lastId.bare));
-			readInboxTill(history, lastId);
+			readInboxTill(history, lastId, false, mode);
 			return;
 		} else if (history->loadedAtTop()) {
 			DEBUG_LOG(("Reading: loaded at bottom, loaded at top."));
-			readInboxTill(history, 0);
+			readInboxTill(history, 0, false, mode);
 			return;
 		}
 		DEBUG_LOG(("Reading: loaded at bottom, but requesting entry."));
@@ -223,7 +223,7 @@ void Histories::readInbox(not_null<History*> history) {
 		const auto last = history->lastServerMessage();
 		DEBUG_LOG(("Reading: got entry, reading till %1."
 			).arg(last ? last->id.bare : 0));
-		readInboxTill(history, last ? last->id : 0);
+		readInboxTill(history, last ? last->id : 0, false, mode);
 	});
 }
 
@@ -273,8 +273,15 @@ void Histories::readInboxTill(not_null<History*> history, MsgId tillId) {
 void Histories::readInboxTill(
 		not_null<History*> history,
 		MsgId tillId,
-		bool force) {
+		bool force,
+		ReadMode mode) {
 	Expects(IsServerMsgId(tillId) || (!tillId && !force));
+
+	// A dialog entry can arrive after the user has changed this chat's rule.
+	const auto explicitServer = (mode == ReadMode::ExplicitServer);
+	if (explicitServer && !Netgram::Privacy::SendRead(history->peer, true)) {
+		return;
+	}
 
 	DEBUG_LOG(("Reading: readInboxTill %1, force %2."
 		).arg(tillId.bare
@@ -300,7 +307,7 @@ void Histories::readInboxTill(
 	Core::App().notifications().clearIncomingFromHistory(history);
 
 	const auto needsRequest = history->readInboxTillNeedsRequest(tillId);
-	if (!needsRequest && !force) {
+	if (!needsRequest && !force && !explicitServer) {
 		DEBUG_LOG(("Reading: readInboxTill finish 1."));
 		return;
 	} else if (!history->trackUnreadMessages()) {
@@ -316,16 +323,18 @@ void Histories::readInboxTill(
 		DEBUG_LOG(("Reading: readInboxTill finish 4 with %1 and force %2."
 			).arg(maybeState->sentReadTill.bare
 			).arg(Logs::b(force)));
-		if (force) {
+		if (explicitServer && maybeState->willReadTill == tillId) {
+			sendReadRequest(history, *maybeState);
+		} else if (force) {
 			sendPendingReadInbox(history);
 		}
 		return;
 	} else if (!needsRequest
-		&& (!maybeState || !maybeState->willReadTill)) {
+		&& (explicitServer || !maybeState || !maybeState->willReadTill)) {
 		return;
 	}
 	const auto stillUnread = history->countStillUnreadLocal(tillId);
-	if (!force
+	if (!force && !explicitServer
 		&& stillUnread
 		&& history->unreadCountKnown()
 		&& *stillUnread == history->unreadCount()) {
@@ -336,12 +345,17 @@ void Histories::readInboxTill(
 	}
 	auto &state = maybeState ? *maybeState : _states[history];
 	state.willReadTill = tillId;
-	if (force || !stillUnread || !*stillUnread) {
+	if (explicitServer || force || !stillUnread || !*stillUnread) {
 		DEBUG_LOG(("Reading: will read till %1 with still unread %2"
 			).arg(tillId.bare
 			).arg(stillUnread.value_or(-666)));
 		state.willReadWhen = 0;
-		sendReadRequests();
+		if (explicitServer) {
+			// Limit the override to this history and this exact marker.
+			sendReadRequest(history, state);
+		} else {
+			sendReadRequests();
+		}
 		if (!stillUnread) {
 			return;
 		}

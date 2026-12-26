@@ -154,6 +154,7 @@ public:
 		float64 progress,
 		std::optional<crl::time> position = {});
 	void cancelSeeking(AudioMsgId::Type type);
+	void cancelSeekGesture(const AudioMsgId &track);
 
 	void updatePlaybackSpeed();
 	void setPlaybackSpeed(float64 speed);

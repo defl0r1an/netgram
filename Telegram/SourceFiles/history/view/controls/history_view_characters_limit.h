@@ -15,6 +15,10 @@ class InputField;
 
 namespace HistoryView::Controls {
 
+[[nodiscard]] int CountMessageCharacters(
+	not_null<Ui::InputField*> field,
+	bool trim = false);
+
 void InstallTextCounter(not_null<Ui::InputField*> field);
 
 class CharactersLimitLabel final : public Ui::FlatLabel {

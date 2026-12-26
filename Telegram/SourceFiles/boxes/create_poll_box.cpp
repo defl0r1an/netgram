@@ -37,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "data/data_web_page.h"
+#include "history/view/controls/history_view_characters_limit.h"
 #include "history/view/controls/history_view_webpage_processor.h"
 #include "history/view/media/menu/history_view_poll_menu.h"
 #include "history/view/history_view_schedule_box.h"
@@ -307,6 +308,10 @@ void DisableFieldMarkdown(not_null<Ui::InputField*> field) {
 		Ui::MarkdownEnabledState{ Ui::MarkdownDisabled() }));
 }
 
+[[nodiscard]] int PollFieldLength(not_null<Ui::InputField*> field) {
+	return HistoryView::Controls::CountMessageCharacters(field, true);
+}
+
 not_null<Ui::FlatLabel*> CreateWarningLabel(
 		not_null<QWidget*> parent,
 		not_null<Ui::InputField*> field,
@@ -322,7 +327,7 @@ not_null<Ui::FlatLabel*> CreateWarningLabel(
 		AyuSettings::getInstance().showCharacterCounterValue() | rpl::to_empty
 	) | rpl::on_next([=] {
 		Ui::PostponeCall(crl::guard(field, [=] {
-			const auto length = Ui::ComputeFieldCharacterCount(field);
+			const auto length = PollFieldLength(field);
 			const auto value = valueLimit - length;
 			const auto counter = AyuSettings::getInstance().showCharacterCounter();
 			const auto shown = (counter && length > 0)
@@ -587,7 +592,7 @@ bool Options::Option::isGood() const {
 }
 
 bool Options::Option::isTooLong() const {
-	return (Ui::ComputeFieldCharacterCount(field()) > kOptionLimit);
+	return (PollFieldLength(field()) > kOptionLimit);
 }
 
 bool Options::Option::isCorrect() const {
@@ -3174,8 +3179,8 @@ object_ptr<Ui::RpWidget> CreatePollBox::setupContent() {
 	}
 
 	const auto isValidQuestion = [=] {
-		const auto text = question->getLastText().trimmed();
-		return !text.isEmpty() && (Ui::ComputeRealUnicodeCharactersCount(text) <= kQuestionLimit);
+		const auto length = PollFieldLength(question);
+		return length > 0 && length <= kQuestionLimit;
 	};
 	question->submits(
 	) | rpl::on_next([=] {
@@ -3276,9 +3281,7 @@ object_ptr<Ui::RpWidget> CreatePollBox::setupContent() {
 		} else {
 			state->error &= ~Error::Correct;
 		}
-		if (quiz->toggled()
-			&& Ui::ComputeRealUnicodeCharactersCount(
-				solution->getLastText().trimmed()) > kSolutionLimit) {
+		if (quiz->toggled() && PollFieldLength(solution) > kSolutionLimit) {
 			state->error |= Error::Solution;
 		} else {
 			state->error &= ~Error::Solution;

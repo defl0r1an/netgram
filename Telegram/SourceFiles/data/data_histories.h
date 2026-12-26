@@ -44,6 +44,10 @@ public:
 		Delete,
 		Send,
 	};
+	enum class ReadMode {
+		Automatic,
+		ExplicitServer,
+	};
 
 	explicit Histories(not_null<Session*> owner);
 
@@ -58,7 +62,9 @@ public:
 	void unloadAll();
 	void clearAll();
 
-	void readInbox(not_null<History*> history);
+	void readInbox(
+		not_null<History*> history,
+		ReadMode mode = ReadMode::Automatic);
 	void readInboxTill(not_null<HistoryItem*> item);
 	void readInboxTill(not_null<History*> history, MsgId tillId);
 	void readInboxOnNewMessage(not_null<HistoryItem*> item);
@@ -202,7 +208,11 @@ private:
 		}
 	}
 
-	void readInboxTill(not_null<History*> history, MsgId tillId, bool force);
+	void readInboxTill(
+		not_null<History*> history,
+		MsgId tillId,
+		bool force,
+		ReadMode mode = ReadMode::Automatic);
 	void readShownTill(
 		not_null<HistoryItem*> shown,
 		MsgId tillId,

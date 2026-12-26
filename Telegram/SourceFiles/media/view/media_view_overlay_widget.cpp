@@ -8000,8 +8000,17 @@ bool OverlayWidget::executeMediaViewAction(const ActionRequest &request) {
 		},
 		.stepFrame = [=](int direction) {
 			activateControls();
-			if (_stories && !_stories->paused()) {
+			if (!_streamed) {
+				return;
+			} else if (_stories && !_stories->paused()) {
 				_stories->togglePaused(true);
+			} else if (!_stories && !_streamed->instance.player().paused()) {
+				if (!videoShown()
+					|| !_streamed->instance.player().active()
+					|| _streamedQualityChangeFinished) {
+					return;
+				}
+				playbackPauseResume();
 			}
 			// Don't queue up more steps than we can process quickly,
 			// otherwise the player keeps stepping (each backwards step

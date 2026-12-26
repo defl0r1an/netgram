@@ -14,6 +14,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_chat_helpers.h"
 
+#include <algorithm>
+
 namespace {
 
 constexpr auto kMinus = QChar(0x2212);
@@ -26,6 +28,23 @@ constexpr auto kLimit = int(999);
 } // namespace
 
 namespace HistoryView::Controls {
+
+int CountMessageCharacters(not_null<Ui::InputField*> field, bool trim) {
+	const auto &tags = field->getMarkdownTags();
+	const auto formatted = std::any_of(tags.begin(), tags.end(), [](const auto &tag) {
+		return tag.closed;
+	});
+	if (!formatted && !trim) {
+		return Ui::ComputeFieldCharacterCount(field);
+	}
+	auto text = formatted
+		? field->getTextWithAppliedMarkdown().text
+		: field->getLastText();
+	if (trim) {
+		text = text.trimmed();
+	}
+	return Ui::ComputeRealUnicodeCharactersCount(text);
+}
 
 CharactersLimitLabel::CharactersLimitLabel(
 	not_null<Ui::RpWidget*> parent,

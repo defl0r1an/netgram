@@ -11716,7 +11716,8 @@ void HistoryWidget::validateSubsectionTabs() {
 }
 
 void HistoryWidget::checkCharsCount() {
-	_fieldCharsCountManager.setCount(Ui::ComputeFieldCharacterCount(_field));
+	_fieldCharsCountManager.setCount(
+		HistoryView::Controls::CountMessageCharacters(_field));
 	checkCharsLimitation();
 }
 

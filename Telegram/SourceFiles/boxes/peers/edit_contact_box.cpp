@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/stickers/data_stickers.h"
 #include "data/data_changes.h"
 #include "data/data_document.h"
+#include "data/data_peer_values.h"
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -370,11 +371,13 @@ void Controller::initNameFields(
 			return;
 		}
 
+		auto noteValue = TextWithEntities();
 		if (_notesField) {
+			auto textWithTags = _notesField->getTextWithAppliedMarkdown();
 			const auto limit = Data::PremiumLimits(
 				&_user->session()).contactNoteLengthCurrent();
-			const auto remove = Ui::ComputeFieldCharacterCount(_notesField)
-				- limit;
+			const auto remove = Ui::ComputeRealUnicodeCharactersCount(
+				textWithTags.text) - limit;
 			if (remove > 0) {
 				_box->showToast(tr::lng_contact_notes_limit_reached(
 					tr::now,
@@ -383,18 +386,13 @@ void Controller::initNameFields(
 				_notesField->setFocus();
 				return;
 			}
+			noteValue = TextWithEntities{
+				base::take(textWithTags.text),
+				TextUtilities::ConvertTextTagsToEntities(
+					base::take(textWithTags.tags)),
+			};
 		}
 
-		const auto noteValue = _notesField
-			? [&] {
-				auto textWithTags = _notesField->getTextWithAppliedMarkdown();
-				return TextWithEntities{
-					base::take(textWithTags.text),
-					TextUtilities::ConvertTextTagsToEntities(
-						base::take(textWithTags.tags)),
-				};
-			}()
-			: TextWithEntities();
 		SendRequest(
 			base::make_weak(_box),
 			_user,
@@ -521,8 +519,9 @@ void Controller::setupNotesField() {
 	const auto checkCharsLimitation = [=, w = _notesField->window()] {
 		const auto limit = Data::PremiumLimits(
 			&_user->session()).contactNoteLengthCurrent();
-		const auto remove = Ui::ComputeFieldCharacterCount(_notesField)
-			- limit;
+		const auto count = HistoryView::Controls::CountMessageCharacters(
+			_notesField);
+		const auto remove = count - limit;
 		if (!limitState->charsLimitation) {
 			const auto border = _notesField->st().borderActive;
 			limitState->charsLimitation = base::make_unique_q<Limit>(
@@ -543,12 +542,14 @@ void Controller::setupNotesField() {
 		limitState->charsLimitation->setLeft(
 			(remove > 0 || !AyuSettings::getInstance().showCharacterCounter())
 				? remove
-				: -(limit + remove));
+				: -count);
 	};
 
-	_notesField->changes() | rpl::on_next([=] {
-		checkCharsLimitation();
-	}, _notesField->lifetime());
+	rpl::merge(
+		_notesField->changes(),
+		AyuSettings::getInstance().showCharacterCounterValue() | rpl::to_empty,
+		Data::AmPremiumValue(&_user->session()) | rpl::to_empty
+	) | rpl::on_next(checkCharsLimitation, _notesField->lifetime());
 
 	Ui::AddDividerText(
 		_box->verticalLayout(),

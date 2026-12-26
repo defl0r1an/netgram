@@ -114,7 +114,13 @@ def main():
 		peer, target, 0, 0, 0, 10 };
 	const auto channel = mtpBuffer{ mtpPrime(mtpc_channels_readHistory),
 		mtpPrime(mtpc_inputChannel), target, 0, 0, 0, 10 };
-	return ActivityRequestAllowed(session, typing) != allowRead
+	auto views = mtpBuffer{ mtpPrime(mtpc_messages_getMessagesViews),
+		peer, target, 0, 0, 0, mtpPrime(mtpc_vector), 1, 10, mtpPrime(mtpc_boolTrue) };
+	const auto counted = ActivityRequestAllowed(session, views);
+	views.back() = mtpPrime(mtpc_boolFalse);
+	return counted == allowRead && ActivityRequestAllowed(session, views)
+		&& !ActivityRequestAllowed(session, views.mid(0, 9))
+		&& ActivityRequestAllowed(session, typing) != allowRead
 		&& ActivityRequestAllowed(session, read) == allowRead
 		&& ActivityRequestAllowed(session, channel) == allowRead
 		&& !ActivityRequestAllowed(session, typing.mid(0, 4))

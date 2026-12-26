@@ -776,6 +776,8 @@ void SetupBio(
 			text = bio->getLastText();
 		}
 		changed->fire(*current != text);
+	};
+	const auto updateCount = [=] {
 		const auto limit = self->isPremium() ? premiumLimit : defaultLimit;
 		const auto count = Ui::ComputeFieldCharacterCount(bio);
 		const auto countLeft = limit - count;
@@ -833,6 +835,11 @@ void SetupBio(
 	bio->setTextCursor(cursor);
 	bio->submits() | rpl::on_next([=] { save(); }, bio->lifetime());
 	bio->changes() | rpl::on_next(updated, bio->lifetime());
+	rpl::merge(
+		bio->changes(),
+		AyuSettings::getInstance().showCharacterCounterValue() | rpl::to_empty,
+		Data::AmPremiumValue(&self->session()) | rpl::to_empty
+	) | rpl::on_next(updateCount, bio->lifetime());
 	bio->setInstantReplaces(Ui::InstantReplaces::Default());
 	bio->setInstantReplacesEnabled(
 		Core::App().settings().replaceEmojiValue(),

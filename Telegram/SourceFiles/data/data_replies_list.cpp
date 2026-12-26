@@ -941,6 +941,19 @@ void RepliesList::readTill(MsgId tillId) {
 	readTill(tillId, _history->owner().message(_history->peer->id, tillId));
 }
 
+void RepliesList::readTillOnServer(MsgId tillId) {
+	if (!IsServerMsgId(tillId)
+		|| tillId < computeInboxReadTillFull()
+		|| !Netgram::Privacy::SendRead(_history->peer, true)) {
+		return;
+	}
+	readTill(tillId);
+	// Flush only this topic. An automatic timer must not inherit the override.
+	if (_readRequestTimer.isActive() && computeInboxReadTillFull() == tillId) {
+		sendReadTillRequest(tillId);
+	}
+}
+
 void RepliesList::readTillLocally(MsgId tillId) {
 	// A pending timer (also flushed by the destructor) reads the current
 	// marker at dispatch time. Never let it pick up the local marker.
@@ -992,21 +1005,21 @@ void RepliesList::readTill(
 	}
 }
 
-void RepliesList::sendReadTillRequest() {
+void RepliesList::sendReadTillRequest(MsgId explicitTill) {
 	if (_readRequestTimer.isActive()) {
 		_readRequestTimer.cancel();
 	}
 	const auto api = &_history->session().api();
 	api->request(base::take(_readRequestId)).cancel();
 
-	if (!Netgram::Privacy::SendRead(_history->peer)) {
+	if (!Netgram::Privacy::SendRead(_history->peer, explicitTill != 0)) {
 		return;
 	}
 
 	_readRequestId = api->request(MTPmessages_ReadDiscussion(
 		_history->peer->input(),
 		MTP_int(_rootId),
-		MTP_int(computeInboxReadTillFull())
+		MTP_int(explicitTill ? explicitTill : computeInboxReadTillFull())
 	)).done(crl::guard(this, [=] {
 		_readRequestId = 0;
 		reloadUnreadCountIfNeeded();

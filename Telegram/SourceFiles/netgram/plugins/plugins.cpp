@@ -2151,6 +2151,7 @@ void ApplyRawUpdates(
 	case mtpc_messages_readPollVotes:
 		offset = 2; // flags
 		break;
+	case mtpc_messages_getMessagesViews:
 	case mtpc_messages_readHistory:
 	case mtpc_messages_readDiscussion:
 	case mtpc_messages_readSavedHistory:
@@ -2200,10 +2201,22 @@ void ApplyRawUpdates(
 		}
 	}
 	const auto peer = peerId ? session->data().peerLoaded(peerId) : nullptr;
-	return peer && !Core::LoginGuard::IsLoginCodeChat(peer)
-		&& ((method == mtpc_messages_setTyping)
-			? Netgram::Privacy::SendActivity(peer)
-			: Netgram::Privacy::SendRead(peer));
+	if (!peer || Core::LoginGuard::IsLoginCodeChat(peer)) {
+		return false;
+	}
+	if (method == mtpc_messages_getMessagesViews) {
+		// Validate Vector<int> and the trailing Bool before allowing a read-only query.
+		if (end - from < 3 || mtpTypeId(*from) != mtpc_vector
+			|| from[1] != end - from - 3) {
+			return false;
+		}
+		const auto increment = mtpTypeId(end[-1]);
+		return (increment == mtpc_boolFalse)
+			|| (increment == mtpc_boolTrue && Netgram::Privacy::SendRead(peer));
+	}
+	return (method == mtpc_messages_setTyping)
+		? Netgram::Privacy::SendActivity(peer)
+		: Netgram::Privacy::SendRead(peer);
 }
 
 void RequestFailed(const QString &callback, const QString &error, int code) {

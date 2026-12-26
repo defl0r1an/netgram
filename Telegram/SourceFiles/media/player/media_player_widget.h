@@ -82,6 +82,7 @@ private:
 
 	void handleSeekProgress(float64 progress);
 	void handleSeekFinished(float64 progress);
+	void discardSeekGesture();
 
 	[[nodiscard]] int getNameLeft() const;
 	[[nodiscard]] int getNameRight() const;
@@ -124,6 +125,8 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _pluginMenu;
 
 	crl::time _seekPositionMs = -1;
+	AudioMsgId _seekTrack;
+	bool _discardSeek = false;
 	crl::time _lastDurationMs = 0;
 	QString _time;
 	qint64 _timeValue = -1;

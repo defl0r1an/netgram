@@ -135,6 +135,7 @@ void SetupScenario(not_null<Runner*> runner) {
 			expect(u"2^3^2="_q, u"512"_q);
 			expect(u"=-2^2 + sqrt(81)"_q, u"5"_q);
 			expect(u"200 − 15%"_q, u"170"_q);
+			expect(u"=200-15%"_q, u"170"_q);
 			expect(u"=15% от 200"_q, u"30"_q);
 			expect(u"=0,1 + 0,2"_q, u"0,3"_q);
 			expect(u"2,5 км в м"_q, u"2500 m"_q);

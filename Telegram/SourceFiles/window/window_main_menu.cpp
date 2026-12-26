@@ -919,19 +919,11 @@ void MainMenu::setupMenu() {
 		}
 
 		if (settings.showSReadToggleInDrawer()) {
-			auto callback = [=](Fn<void()> &&close) mutable {
-				auto &ghost = AyuSettings::ghost(&controller->session());
-				const auto prev = ghost.sendReadMessages();
-				ghost.setSendReadMessages(true);
-
-				auto chats = controller->session().data().chatsList();
-				MarkAsReadChatList(chats);
-
-				// slight delay for forums to send packets
-				dispatchToMainThread(crl::guard(controller, [=] {
-					auto &ghost = AyuSettings::ghost(&controller->session());
-					ghost.setSendReadMessages(prev);
-				}), 200);
+			const auto weak = base::make_weak(controller);
+			auto callback = [=](Fn<void()> &&close) {
+				if (const auto strong = weak.get()) {
+					MarkAsReadChatList(strong->session().data().chatsList());
+				}
 				close();
 			};
 

@@ -134,14 +134,46 @@ Widget::Widget(
 	_playbackProgress->setValueChangedCallback([=](float64 value, float64) {
 		_playbackSlider->setValue(value);
 	});
+	_playbackSlider->events() | rpl::on_next([=](not_null<QEvent*> event) {
+		if (event->type() == QEvent::MouseButtonPress
+			|| event->type() == QEvent::MouseButtonDblClick) {
+			_discardSeek = false;
+		} else if (event->type() == QEvent::UngrabMouse
+			&& _playbackSlider->isChanging()) {
+			discardSeekGesture();
+		}
+	}, lifetime());
+	const auto discardStaleSeek = [=] {
+		if (_seekTrack
+			&& (_seekTrack != instance()->current(_type)
+				|| !instance()->isSeeking(_type))) {
+			discardSeekGesture();
+		}
+		return _discardSeek;
+	};
 	_playbackSlider->setChangeProgressCallback([=](float64 value) {
-		if (_type != AudioMsgId::Type::Song && _type != AudioMsgId::Type::Voice) {
+		if (discardStaleSeek()
+			|| (_type != AudioMsgId::Type::Song
+				&& _type != AudioMsgId::Type::Voice)) {
 			return;
 		}
-		_playbackProgress->setValue(value, false);
+		// During a drag the slider already paints its own preview position.
+		if (!_playbackSlider->isChanging()) {
+			_playbackProgress->setValue(value, false);
+		}
 		handleSeekProgress(value);
 	});
 	_playbackSlider->setChangeFinishedCallback([=](float64 value) {
+		if (discardStaleSeek()) {
+			_discardSeek = _playbackSlider->isChanging();
+			// ContinuousSlider commits the old mouse position after this callback.
+			InvokeQueued(this, [=] {
+				if (!_playbackSlider->isChanging()) {
+					_playbackSlider->setValue(_playbackProgress->value());
+				}
+			});
+			return;
+		}
 		if (_type != AudioMsgId::Type::Song && _type != AudioMsgId::Type::Voice) {
 			return;
 		}
@@ -425,6 +457,7 @@ void Widget::handleSeekProgress(float64 progress) {
 			updateTimeLabel();
 		}
 		if (first) {
+			_seekTrack = instance()->current(_type);
 			instance()->startSeeking(_type);
 		}
 	}
@@ -435,8 +468,19 @@ void Widget::handleSeekFinished(float64 progress) {
 		return;
 	}
 	_seekPositionMs = -1;
+	_seekTrack = AudioMsgId();
 	_timeValue = -1;
 	instance()->finishSeeking(_type, progress);
+}
+
+void Widget::discardSeekGesture() {
+	_discardSeek = true;
+	_seekPositionMs = -1;
+	_timeValue = -1;
+	updateTimeLabel();
+	if (const auto track = base::take(_seekTrack)) {
+		instance()->cancelSeekGesture(track);
+	}
 }
 
 void Widget::resizeEvent(QResizeEvent *e) {
@@ -799,13 +843,15 @@ void Widget::updateTimeLabel() {
 void Widget::handleSongChange() {
 	const auto current = instance()->current(_type);
 	const auto document = current.audio();
+	const auto sameTrack = (_lastSongId.audio() == document)
+		&& (_lastSongId.contextId() == current.contextId());
+	if (!sameTrack && _playbackSlider->isChanging()) {
+		discardSeekGesture();
+	}
 	_lastSongFromAnotherSession = document
 		&& (document->session().uniqueId()
 			!= _controller->session().uniqueId());
-	if (!current
-		|| !document
-		|| ((_lastSongId.audio() == document)
-			&& (_lastSongId.contextId() == current.contextId()))) {
+	if (!current || !document || sameTrack) {
 		return;
 	}
 	_lastSongId = current;

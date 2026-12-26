@@ -118,6 +118,45 @@ def test_privacy():
         assert "Privacy::UseGlobalMediaRetention(" in source(SRC / name), name
 
 
+def test_counter_and_playback_regressions():
+    count = source(SRC / "history/view/controls/history_view_characters_limit.cpp")
+    assert "field->getTextWithAppliedMarkdown().text" in count and "tag.closed" in count
+    for name in ("boxes/edit_caption_box.cpp", "history/history_widget.cpp",
+                 "history/view/controls/history_view_compose_controls.cpp",
+                 "boxes/create_poll_box.cpp", "boxes/peers/edit_contact_box.cpp"):
+        assert "CountMessageCharacters(" in source(SRC / name), name
+    for name in ("boxes/peers/edit_contact_box.cpp", "settings/sections/settings_information.cpp"):
+        text = source(SRC / name)
+        assert "showCharacterCounterValue()" in text and "AmPremiumValue(" in text, name
+    widget = source(SRC / "media/player/media_player_widget.cpp")
+    assert widget.count("if (discardStaleSeek()") == 2
+    assert "_seekTrack != instance()->current(_type)" in widget
+    assert "QEvent::UngrabMouse" in widget and "cancelSeekGesture(track)" in widget
+    player = source(SRC / "media/player/media_player_instance.cpp")
+    cancel = player.split("void Instance::cancelSeekGesture(", 1)[1].split("\n}", 1)[0]
+    assert "data->seeking != track" in cancel and "data->current == track" in cancel
+
+
+def test_explicit_chat_read():
+    menu = source(SRC / "window/window_main_menu.cpp")
+    server = menu.split("if (settings.showSReadToggleInDrawer())", 1)[1].split("close();", 1)[0]
+    assert "MarkAsReadChatList(" in server and "setSendReadMessages(" not in server
+    helpers = source(SRC / "ayu/utils/telegram_helpers.cpp")
+    single = helpers.split("void MarkAsReadThread(", 1)[1].split("void readHistory(", 1)[0]
+    assert single.index("Privacy::SendRead(thread->peer(), true)") < single.index("readInbox(")
+    assert "ReadMode::ExplicitServer" in single and "readTillOnServer(" in single
+    assert "Privacy::SendRead(migrated->peer, true)" in single
+    context = source(SRC / "ayu/ui/context_menu/context_menu.cpp")
+    for action in ("AddReadUntilAction", "AddBurnAction"):
+        body = context.split(f"void {action}(", 1)[1].split("\n}", 1)[0]
+        assert body.count("!Netgram::Privacy::SendRead(peer, true)") == 2, action
+        assert "session->data().message(id)" in body
+    activity = source(PLUGINS / "plugins.cpp").split("bool ActivityRequestAllowed(", 1)[1].split("\n}", 1)[0]
+    assert "mtpc_messages_getMessagesViews" in activity
+    assert "increment == mtpc_boolFalse" in activity
+    assert "increment == mtpc_boolTrue && Netgram::Privacy::SendRead(peer)" in activity
+
+
 def test_local_read():
     menu = source(SRC / "window/window_main_menu.cpp")
     click = menu.split("if (settings.showLReadToggleInDrawer())", 1)[1].split(
