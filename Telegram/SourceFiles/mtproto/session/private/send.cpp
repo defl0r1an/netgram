@@ -495,14 +495,15 @@ void SessionPrivate::tryToSend() {
 		if (!_requestState.stateData.empty()) {
 			auto ids = QVector<MTPlong>();
 			ids.reserve(_requestState.stateData.size());
-			QReadLocker locker(_sessionState.data->haveSentMutex());
-			const auto &haveSent = _sessionState.data->haveSentMap();
-			for (const auto id : base::take(_requestState.stateData)) {
-				if (haveSent.contains(id)) {
-					ids.push_back(MTP_long(id));
+			{
+				QReadLocker locker(_sessionState.data->haveSentMutex());
+				const auto &haveSent = _sessionState.data->haveSentMap();
+				for (const auto id : base::take(_requestState.stateData)) {
+					if (haveSent.contains(id)) {
+						ids.push_back(MTP_long(id));
+					}
 				}
 			}
-			locker.unlock();
 			if (!ids.isEmpty()) {
 				stateRequest = SerializedRequest::Serialize(MTPMsgsStateReq(
 					MTP_msgs_state_req(MTP_vector<MTPlong>(ids))));

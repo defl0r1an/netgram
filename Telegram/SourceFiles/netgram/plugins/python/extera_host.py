@@ -17,6 +17,7 @@ PLUGINS_DIR = ""
 SETTINGS_DIR = ""
 _lock = threading.RLock()
 _records = {}
+_bind_windows_owner = None
 _send_hooks = {}
 _request_hooks = {}
 _menu_items = {}
@@ -312,7 +313,9 @@ class _InstalledSource(importlib.machinery.SourceFileLoader):
     def get_code(self, fullname):
         # Plugin updates can have identical size and timestamp. Always load verified source.
         path = self.get_filename(fullname)
-        return self.source_to_code(self.get_data(path), path)
+        data = self.get_data(path)
+        _check_installed_bytes(data)
+        return self.source_to_code(data, path)
 
 
 class _PluginModuleFinder(importlib.abc.MetaPathFinder):
@@ -375,12 +378,20 @@ def _add_trusted(digest):
         log(f"trusted save failed: {e}")
 
 
-def is_trusted_file(path):
+def _check_installed_bytes(data):
+    import hashlib
+    digest = hashlib.sha256(data).hexdigest()
+    if not _unknown_allowed and digest not in _trusted_hashes():
+        raise PermissionError("Plugin file has not been approved")
+    return digest
+
+
+def is_trusted_file(path, *, refresh=False):
     try:
         stat = os.stat(path)
         key = (stat.st_mtime_ns, stat.st_size)
         cached = _digests.get(path)
-        if cached is None or cached[0] != key:
+        if refresh or cached is None or cached[0] != key:
             cached = (key, file_sha256(path))
             _digests[path] = cached
         return cached[1] in _trusted_hashes()
@@ -402,7 +413,7 @@ def _is_obfuscated(record):
 def _blocked_reason(record):
     if _is_obfuscated(record):
         return "OBFUSCATED"
-    if not _unknown_allowed and not is_trusted_file(record.path):
+    if not _unknown_allowed and not is_trusted_file(record.path, refresh=True):
         return "UNKNOWN_SOURCE"
     return None
 
@@ -593,6 +604,21 @@ def load_all():
             if priority(previous.path) >= priority(path):
                 continue
         _records[record.id] = record
+    if _bind_windows_owner is not None:
+        # Check the whole directory before importing any plugin. Reject both
+        # members of a conflict, independently of file enumeration order.
+        owners = {}
+        for plugin_id in _records:
+            key = plugin_id.lower()
+            if owners.setdefault(key, plugin_id) != plugin_id:
+                owners[key] = None
+        for plugin_id in tuple(_records):
+            if owners[plugin_id.lower()] is None:
+                _bind_windows_owner(plugin_id, None)
+                log(f"plugin {plugin_id} blocked: conflicting Windows plugin IDs")
+                del _records[plugin_id]
+            else:
+                _bind_windows_owner(plugin_id, _records[plugin_id].path)
     _install_plugin_importer()
     for record in list(_records.values()):
         if is_enabled(record.id) and not _safe_mode:
@@ -1614,9 +1640,13 @@ def _install(args):
         if "expected_id" in args and meta["id"] != args["expected_id"]:
             raise ValueError("Unexpected plugin id")
         target = os.path.join(PLUGINS_DIR, meta["id"] + extension)
+        if _bind_windows_owner is not None:
+            _bind_windows_owner(meta["id"], target, check_only=True)
         old = _records.get(meta["id"])
         enabled = is_enabled(meta["id"]) if old else True
         os.replace(staged, target)
+        if _bind_windows_owner is not None:
+            _bind_windows_owner(meta["id"], target)
         _digests.pop(target, None)
         if consent:
             _add_trusted(expected)
@@ -1757,7 +1787,7 @@ def _trust(args):
 def _is_trusted(args):
     if "hash" in args:
         return bool(args["hash"]) and args["hash"] in _trusted_hashes()
-    return is_trusted_file(args["path"])
+    return is_trusted_file(args["path"], refresh=True)
 
 
 def _set_unknown_sources(args):
@@ -1819,7 +1849,10 @@ def _metadata(args):
 
 
 def _init(args):
-    global PLUGINS_DIR, SETTINGS_DIR, _safe_mode
+    global PLUGINS_DIR, SETTINGS_DIR, _safe_mode, _bind_windows_owner
+    if args.get("require_native") and (args.get("sandbox_off")
+                                       or not callable(getattr(_extera, "sbx_install", None))):
+        raise RuntimeError("Native plugin sandbox unavailable")
     PLUGINS_DIR = args["plugins"]
     SETTINGS_DIR = args["settings"]
     _safe_mode = bool(args.get("safe_mode"))
@@ -1842,7 +1875,7 @@ def _init(args):
     exd_elyx.install_api(sys.modules[__name__])
     if not args.get("sandbox_off"):
         import exd_sandbox
-        exd_sandbox.install(
+        _bind_windows_owner = exd_sandbox.install(
             sys.modules[__name__],
             PLUGINS_DIR,
             SETTINGS_DIR,

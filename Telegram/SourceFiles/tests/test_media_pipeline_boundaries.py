@@ -1,4 +1,6 @@
+from math import prod
 from pathlib import Path
+import re
 
 
 SOURCE_DIR = Path(__file__).resolve().parents[1]
@@ -28,10 +30,30 @@ def test_dedicated_loader_is_small_update_cloud_blob_loader():
     source = read(MTPROTO_DEDICATED_CPP)
     cloud_blob = read(STORAGE_CLOUD_BLOB_H) + "\n" + read(STORAGE_CLOUD_BLOB_CPP)
 
-    assert "class DedicatedLoader" in header
-    assert "static constexpr auto kRequestsCount = 2;" in header
-    assert "MTPupload_GetFile(" in source
-    assert "base::call_delayed(kNextRequestDelay" in source
+    # Netgram's dedicated update loader has a six-part window, separate
+    # from the storage manager's normal media download sessions.
+    loader = header.split("class DedicatedLoader : public AbstractDedicatedLoader", 1)[1]
+    assert "static constexpr auto kRequestsCount = 6;" in loader
+    assert "static constexpr auto kNextRequestDelay = crl::time(20);" in loader
+    chunk = re.search(r"\bkChunkSize\s*=\s*(\d+(?:\s*\*\s*\d+)*)\s*;", header)
+    assert chunk and prod(map(int, chunk[1].split("*"))) == 1024 * 1024
+
+    send = source.split("void DedicatedLoader::sendRequest() {", 1)[1].split("\n}", 1)[0]
+    send = " ".join(send.split())
+    assert send.startswith(
+        "if (_requests.size() >= kRequestsCount || _offset >= _size) { return; }")
+    assert send.count("_mtp.send(") == 1
+    assert send.index("_requests.push_back({ offset });") < send.index("_mtp.send(")
+    assert "MTPupload_GetFile(" in send and "MTP_int(kChunkSize)" in send
+    assert "MTP::updaterDcId(_dcId)" in send
+    assert "_offset += kChunkSize;" in send
+    assert ("if (_requests.size() < kRequestsCount) { "
+            "base::call_delayed(kNextRequestDelay, this, [=] { sendRequest(); });"
+            in send)
+    received = source.split("void DedicatedLoader::gotPart(", 1)[1].split("\n}", 1)[0]
+    assert ("while (!_requests.empty() && !_requests.front().bytes.isEmpty()) { "
+            "writeChunk(bytes::make_span(_requests.front().bytes), _size); "
+            "_requests.pop_front(); } sendRequest();" in " ".join(received.split()))
     assert '#include "mtproto/files/dedicated_file_loader.h"' in cloud_blob
     assert "std::unique_ptr<MTP::DedicatedLoader>" in cloud_blob
 

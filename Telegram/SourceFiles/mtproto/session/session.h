@@ -96,9 +96,6 @@ public:
 		return _reInitGeneration;
 	}
 
-	not_null<QReadWriteLock*> toSendMutex() {
-		return &_toSendLock;
-	}
 	not_null<QReadWriteLock*> haveSentMutex() {
 		return &_haveSentLock;
 	}
@@ -106,9 +103,6 @@ public:
 		return &_haveReceivedLock;
 	}
 
-	base::flat_map<mtpRequestId, SerializedRequest> &toSendMap() {
-		return _toSend;
-	}
 	base::flat_map<mtpMsgId, SerializedRequest> &haveSentMap() {
 		return _haveSent;
 	}
@@ -121,6 +115,10 @@ public:
 	[[nodiscard]] std::vector<SentRequest> takeAllSentRequests();
 	[[nodiscard]] std::optional<SerializedRequest> takeToSendRequest(
 		mtpRequestId requestId);
+	[[nodiscard]] auto findResendingRequest(
+		const base::flat_map<mtpMsgId, mtpRequestId> &ids,
+		bool (*matches)(const SerializedRequest &)) const
+		-> std::optional<std::pair<mtpMsgId, mtpRequestId>>;
 	void enqueueToSend(const SerializedRequest &request);
 	void enqueueResentRequest(const SerializedRequest &request);
 	void removeToSend(mtpRequestId requestId);

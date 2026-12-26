@@ -71,6 +71,19 @@ def test_session_private_no_longer_reaches_into_to_send_queue():
     assert "toSendMap()" not in sources
 
 
+def test_resending_lookup_uses_one_read_only_snapshot_before_ack():
+    lookup = function_body(read(SESSION_CPP), "SessionData::findResendingRequest(")
+    assert lookup.count("QReadLocker lock(&_toSendLock);") == 1
+    assert lookup.index("QReadLocker") < lookup.index("for (") < lookup.index("_toSend.find(resendingId)")
+    assert "matches(i->second)" in lookup
+    assert "_toSend.erase" not in lookup and "_toSend.remove" not in lookup
+    body = function_body(read(RECEIVE_CPP), "SessionMessageHandler::handleDestroyAuthKeyAnswer(")
+    assert body.index("haveSentMutex()") < body.index("findResendingRequest(") < body.index("requestsAcked(")
+    assert "IsDestroyAuthKeyRequest);" in body
+    assert "sentMsgId = queued->first;" in body
+    assert "requestId = queued->second;" in body
+
+
 def test_cross_queue_paths_do_not_depend_on_manual_unlocks():
     send = read(SEND_CPP)
     receive = read(RECEIVE_CPP)

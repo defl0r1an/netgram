@@ -197,9 +197,14 @@ def _send_raw(request, delegate) -> int:
         _log(f"send_request serialize failed: {e}")
         return 0
     callback_id = extera_host_register_callback(delegate)
-    _raw_types[callback_id] = tl_runtime.result_type(request)
-    _raw_names[callback_id] = type(request).__name__
-    request_id = int(native(base64.b64encode(data).decode("ascii"), callback_id))
+    request_id = 0
+    try:
+        _raw_types[callback_id] = tl_runtime.result_type(request)
+        _raw_names[callback_id] = type(request).__name__
+        request_id = int(native(base64.b64encode(data).decode("ascii"), callback_id))
+    finally:
+        if not request_id:
+            _discard_callback(callback_id)
     _log(f"request {type(request).__name__} sent ({len(data)} bytes, id {request_id})")
     return request_id
 
@@ -226,11 +231,15 @@ def send_request(request, fn=None, account=None) -> int:
     resolved = _resolve_account(account, "send_request")
     delegate = fn if _is_request_delegate(fn) else RequestCallback(fn, account=resolved)
     callback_id = extera_host_register_callback(delegate)
+    request_id = 0
     try:
-        return int(native(_request_to_json(request), callback_id))
+        request_id = int(native(_request_to_json(request), callback_id))
     except Exception as e:
         _log(f"send_request failed: {e}")
-        return 0
+    finally:
+        if not request_id:
+            _discard_callback(callback_id)
+    return request_id
 
 
 _callback_counter = [0]
@@ -250,6 +259,14 @@ def extera_host_register_callback(delegate) -> str:
         _callbacks[callback_id] = delegate
         _callback_owners[callback_id] = owner
     return callback_id
+
+
+def _discard_callback(callback_id):
+    with _callback_lock:
+        _callbacks.pop(callback_id, None)
+        _callback_owners.pop(callback_id, None)
+        _raw_types.pop(callback_id, None)
+        _raw_names.pop(callback_id, None)
 
 
 def extera_host_dispatch_callback(callback_id, response, error, raw=None, code=0):

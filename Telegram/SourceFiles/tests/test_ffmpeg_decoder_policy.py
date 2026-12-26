@@ -43,8 +43,12 @@ def test_ffmpeg_decoder_threads_have_shared_policy():
     assert "ConfigureDecoderThreads(context);" in make_codec
     assert (
         make_codec.index("ConfigureDecoderThreads(context);")
-        < make_codec.index("const auto codec = FindDecoder(context);")
+        < make_codec.index("const auto codec = FindDecoder(context, descriptor.hwAllowed);")
+        < make_codec.index("? FindDecoder(context)")
+        < make_codec.index("avcodec_open2(context, codec, nullptr)")
     )
+    fallback = make_codec.split("if (software && software != codec) {", 1)[1].split("}", 1)[0]
+    assert fallback.index("descriptor.hwAllowed = false;") < fallback.index("return MakeCodecPointer(descriptor);")
     assert "FFmpeg::ConfigureDecoderThreads(_codecContext);" in clip
     assert (
         clip.index("FFmpeg::ConfigureDecoderThreads(_codecContext);")

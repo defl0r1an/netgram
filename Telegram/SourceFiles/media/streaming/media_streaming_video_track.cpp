@@ -31,6 +31,40 @@ static_assert(kDisplaySkipped != kTimeUnknown);
 
 using ::Media::ValidFrameSize;
 
+[[nodiscard]] constexpr bool SeekAnchorReached(
+		FrameSeek direction,
+		int64 pts,
+		int64 anchor) {
+	return (direction == FrameSeek::Forward) ? (pts > anchor) : (pts >= anchor);
+}
+
+// A backward seek stops at the anchor and takes the preceding frame.
+// A forward seek skips the anchor, even when timestamps repeat.
+static_assert(!SeekAnchorReached(FrameSeek::Forward, 912, 912));
+static_assert(SeekAnchorReached(FrameSeek::Forward, 913, 912));
+static_assert(!SeekAnchorReached(FrameSeek::Backward, 897, 912));
+static_assert(SeekAnchorReached(FrameSeek::Backward, 912, 912));
+static_assert(SeekAnchorReached(FrameSeek::None, 912, 912));
+
+[[nodiscard]] constexpr crl::time NormalizedFramePosition(
+		crl::time position,
+		crl::time duration,
+		crl::time shift) {
+	if (position == kTimeUnknown
+		|| position == kFinishedPosition
+		|| position > kDurationMax
+		|| duration <= 0) {
+		return kTimeUnknown;
+	}
+	return shift + std::clamp(position, crl::time(0), duration - 1);
+}
+
+static_assert(NormalizedFramePosition(kTimeUnknown, 100, 0) == kTimeUnknown);
+static_assert(NormalizedFramePosition(kFinishedPosition, 100, 0) == kTimeUnknown);
+static_assert(NormalizedFramePosition(0, 0, 0) == kTimeUnknown);
+static_assert(NormalizedFramePosition(-2, 100, 0) == 0);
+static_assert(NormalizedFramePosition(100, 100, 200) == 299);
+
 [[nodiscard]] crl::time WorldTimeDelay(crl::time trackDelay, float64 speed) {
 	if (trackDelay <= 0 || speed <= 0. || speed == 1.) {
 		return trackDelay;
@@ -377,22 +411,10 @@ crl::time VideoTrackObject::computeDuration() const {
 }
 
 auto VideoTrackObject::readFrame(not_null<Frame*> frame) -> FrameResult {
-	if (_initialNextFrame) {
-		const auto position = FramePosition(_stream, _initialNextFrame.get());
-		if (position == kTimeUnknown) {
-			fail(Error::InvalidData);
-			return FrameResult::Error;
-		}
-		frame->decoded = std::move(_initialNextFrame);
-		frame->transferred = nullptr;
-		frame->index = _frameIndex++;
-		frame->pts = FramePts(_stream, frame->decoded.get());
-		frame->position = position;
-		frame->displayed = kTimeUnknown;
-		return FrameResult::Done;
-	}
 	auto error = FFmpeg::AvErrorWrap();
-	if (_options.frameSeek == FrameSeek::Backward && _initialSkippingFrame) {
+	if (_initialNextFrame) {
+		_stream.decodedFrame = base::take(_initialNextFrame);
+	} else if (_options.frameSeek == FrameSeek::Backward && _initialSkippingFrame) {
 		_stream.decodedFrame = base::take(_initialSkippingFrame);
 	} else {
 		error = ReadNextFrame(_stream);
@@ -728,10 +750,10 @@ bool VideoTrackObject::tryReadFirstFrame(FFmpeg::Packet &&packet) {
 
 		const auto reached = [&] {
 			if (const auto anchor = _options.videoSeekPts) {
-				const auto pts = FramePts(_stream);
-				return (_options.frameSeek == FrameSeek::Forward)
-					? (pts > *anchor)
-					: (pts >= *anchor);
+				return SeekAnchorReached(
+					_options.frameSeek,
+					FramePts(_stream),
+					*anchor);
 			}
 			return _syncTimePoint.trackTime >= _options.position;
 		}();
@@ -761,10 +783,11 @@ bool VideoTrackObject::selectInitialSeekFrame() {
 		return processFirstFrame();
 	}
 	const auto currentPosition = _syncTimePoint.trackTime;
-	const auto previousPosition = FramePosition(
-		_stream,
-		_initialSkippingFrame.get());
-	if (previousPosition == kTimeUnknown) {
+	const auto previousPosition = NormalizedFramePosition(
+		FramePosition(_stream, _initialSkippingFrame.get()),
+		computeDuration(),
+		_loopingShift);
+	if (previousPosition == kTimeUnknown || currentPosition == _options.position) {
 		return processFirstFrame();
 	}
 	const auto usePrevious = [&] {
@@ -839,16 +862,10 @@ bool VideoTrackObject::processFirstFrame() {
 }
 
 crl::time VideoTrackObject::currentFramePosition() const {
-	const auto position = FramePosition(_stream);
-	if (position == kTimeUnknown
-		|| position == kFinishedPosition
-		|| position > kDurationMax) {
-		return kTimeUnknown;
-	}
-	return _loopingShift + std::clamp(
-		position,
-		crl::time(0),
-		computeDuration() - 1);
+	return NormalizedFramePosition(
+		FramePosition(_stream),
+		computeDuration(),
+		_loopingShift);
 }
 
 bool VideoTrackObject::fillStateFromFrame() {

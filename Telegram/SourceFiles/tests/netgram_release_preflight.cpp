@@ -39,6 +39,7 @@
 
 namespace Netgram::Plugins {
 QByteArray CatalogHashForPreflight();
+bool CheckActivityForPreflight(not_null<Main::Session*> session, bool allowRead);
 void OpenCatalogForPreflight(not_null<Window::SessionController*> controller);
 } // namespace Netgram::Plugins
 
@@ -333,6 +334,19 @@ void SetupScenario(not_null<Runner*> runner) {
 				settings.setChatRules(channel->id, previous);
 				Check(settings.chatRules(channel->id).pack() == previous.pack(), u"chat privacy reset"_q);
 			}
+			{
+				using namespace Netgram::Privacy;
+				const auto probe = session.data().channel(ChannelId(191049));
+				probe->setLoadedStatus(PeerData::LoadedStatus::Normal);
+				auto &settings = session.settings();
+				const auto previous = settings.chatRules(probe->id);
+				settings.setChatRules(probe->id, { Rule::Allow, Rule::Block, Rule::Block });
+				const auto readOnly = Netgram::Plugins::CheckActivityForPreflight(&session, true);
+				settings.setChatRules(probe->id, { Rule::Block, Rule::Allow, Rule::Block });
+				const auto typingOnly = Netgram::Plugins::CheckActivityForPreflight(&session, false);
+				settings.setChatRules(probe->id, previous);
+				Check(readOnly && typingOnly, u"typed plugin requests respect chat privacy"_q);
+			}
 			Expects(forum != nullptr);
 			const auto topic = forum->applyTopicAdded(
 				kTopicId, u"Preflight topic"_q, 0, {}, session.userPeerId(), 1, true);
@@ -381,6 +395,10 @@ void SetupScenario(not_null<Runner*> runner) {
 	runner->add({
 		.name = u"open live KPM catalog"_q,
 		.until = [] {
+			if (!Netgram::Plugins::RuntimeError().isEmpty()) {
+				Fail(u"Plugin runtime failed to initialize"_q);
+				return false;
+			}
 			const auto window = Core::App().activePrimaryWindow();
 			return window && window->sessionController()
 				&& Netgram::Plugins::Started();

@@ -48,7 +48,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "calls/group/calls_group_call.h"
 #include "calls/group/calls_group_common.h"
 #include "calls/group/calls_group_invite_controller.h"
-#include "calls/calls_instance.h" // Core::App().calls().inCall().
 #include "chat_helpers/emoji_interactions.h"
 #include "chat_helpers/tabbed_selector.h"
 #include "core/application.h"

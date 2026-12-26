@@ -11289,3 +11289,5 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_netgram_allow_one_info" = "Only the selected file will be approved after you press Install. Other files still require your permission.";
 "lng_netgram_kpm_source" = "Signed by KPM";
 "lng_netgram_kpm_signed_info" = "The file matches the signed catalog entry. Check the code and permissions before installing.";
+"lng_netgram_guard_busy" = "The plugin check queue is full. Try again shortly.";
+"lng_netgram_plugins_init_failed" = "Plugins could not start safely. Restart netgram to try again.";

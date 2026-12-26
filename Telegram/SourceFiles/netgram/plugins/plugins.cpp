@@ -90,6 +90,7 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QTimer>
 #include <QtCore/QThread>
+#include <QtCore/QCoreApplication>
 #include <cmath>
 #include <QtCore/QMutex>
 #include <QtCore/QSysInfo>
@@ -149,6 +150,7 @@ namespace {
 
 struct State {
 	bool started = false;
+	bool interpreterAttempted = false;
 	bool available = false;
 	QString error;
 	PyThreadState *mainThread = nullptr;
@@ -185,6 +187,8 @@ State &Instance() {
 
 bool BypassFlag = false;
 std::atomic<int64> CurrentDialog = 0;
+std::atomic<int64> ActiveUserId = 0;
+std::atomic<uint64> ActiveAccountEpoch = 0;
 
 class Gil final {
 public:
@@ -310,7 +314,15 @@ void StartWatchdog() {
 	return data ? QString::fromUtf8(data, int(size)) : QString();
 }
 
+[[nodiscard]] bool OnGuiThread() {
+	const auto app = QCoreApplication::instance();
+	return app && QThread::currentThread() == app->thread();
+}
+
 [[nodiscard]] Window::SessionController *ActiveController() {
+	if (!OnGuiThread()) {
+		return nullptr;
+	}
 	if (const auto window = Core::App().activePrimaryWindow()) {
 		return window->sessionController();
 	}
@@ -946,11 +958,22 @@ PyObject *NativeSbxInstall(PyObject *self, PyObject *args) {
 	if (SandboxDecide) {
 		return PyBool_FromLong(0);
 	}
+	const auto empty = PyTuple_New(0);
+	if (!empty) {
+		return nullptr;
+	}
+	if (PySys_AddAuditHook(SandboxAudit, nullptr) < 0) {
+		Py_DECREF(empty);
+		if (!PyErr_Occurred()) {
+			PyErr_SetString(PyExc_RuntimeError, "Plugin audit hook unavailable");
+		}
+		return nullptr;
+	}
 	for (const auto object : {
 			decide, owner, query, answer, dynamic, builtin, permission, importError }) {
 		Py_INCREF(object);
 	}
-	SandboxEmptyTuple = PyTuple_New(0);
+	SandboxEmptyTuple = empty;
 	SandboxOwnerFn = owner;
 	SandboxQueryFn = query;
 	SandboxAnswerFn = answer;
@@ -960,7 +983,6 @@ PyObject *NativeSbxInstall(PyObject *self, PyObject *args) {
 	SandboxImportError = importError;
 	SandboxMain = std::this_thread::get_id();
 	SandboxDecide = decide;
-	PySys_AddAuditHook(SandboxAudit, nullptr);
 	return PyBool_FromLong(1);
 }
 
@@ -1569,8 +1591,7 @@ PyObject *NativeSetUiHooks(PyObject *self, PyObject *args) {
 }
 
 [[nodiscard]] bool ScopeAllowed(const QString &key) {
-	if (!QCoreApplication::instance()
-		|| QThread::currentThread() != QCoreApplication::instance()->thread()) {
+	if (!OnGuiThread()) {
 		return false;
 	}
 	const auto owner = SandboxOwnerNow();
@@ -1851,7 +1872,7 @@ PyObject *NativeSelfId(PyObject *self, PyObject *args) {
 		return PyLong_FromLongLong(
 			int64(controller->session().userId().bare));
 	}
-	return PyLong_FromLongLong(0);
+	return PyLong_FromLongLong(ActiveUserId.load());
 }
 
 PyObject *NativeGetSelectedAccount(PyObject *self, PyObject *args) {
@@ -2112,6 +2133,111 @@ void ApplyRawUpdates(
 	}
 }
 
+// Сведения об активности сверяем и для типизированных вызовов SDK.
+// Запрос без однозначно распознанного адресата не может обойти правила чата.
+[[nodiscard]] bool ActivityRequestAllowed(
+		not_null<Main::Session*> session,
+		const QVector<mtpPrime> &primes) {
+	if (primes.empty()) {
+		return false;
+	}
+	const auto method = mtpTypeId(primes.front());
+	auto offset = 1;
+	auto channel = false;
+	switch (method) {
+	case mtpc_messages_setTyping:
+	case mtpc_messages_readMentions:
+	case mtpc_messages_readReactions:
+	case mtpc_messages_readPollVotes:
+		offset = 2; // flags
+		break;
+	case mtpc_messages_readHistory:
+	case mtpc_messages_readDiscussion:
+	case mtpc_messages_readSavedHistory:
+		break;
+	case mtpc_channels_readHistory:
+	case mtpc_channels_readMessageContents:
+		channel = true;
+		break;
+	case mtpc_messages_readMessageContents:
+	case mtpc_messages_setEncryptedTyping:
+	case mtpc_messages_readEncryptedHistory:
+		return false;
+	default:
+		return true;
+	}
+	if (primes.size() <= offset) {
+		return false;
+	}
+	auto from = primes.constData() + offset;
+	const auto end = primes.constData() + primes.size();
+	auto peerId = PeerId();
+	if (channel) {
+		auto input = MTPInputChannel();
+		if (mtpTypeId(*from) != mtpc_inputChannel || !input.read(from, end)) {
+			return false;
+		}
+		peerId = peerFromChannel(input.c_inputChannel().vchannel_id());
+	} else {
+		// Только плоские типы. Вложенный FromMessage не разбираем.
+		const auto type = mtpTypeId(*from);
+		if (type != mtpc_inputPeerUser
+			&& type != mtpc_inputPeerSelf
+			&& type != mtpc_inputPeerChat
+			&& type != mtpc_inputPeerChannel) {
+			return false;
+		}
+		auto input = MTPInputPeer();
+		if (!input.read(from, end)) {
+			return false;
+		}
+		switch (type) {
+		case mtpc_inputPeerUser: peerId = peerFromUser(input.c_inputPeerUser().vuser_id()); break;
+		case mtpc_inputPeerChat: peerId = peerFromChat(input.c_inputPeerChat().vchat_id()); break;
+		case mtpc_inputPeerChannel: peerId = peerFromChannel(input.c_inputPeerChannel().vchannel_id()); break;
+		case mtpc_inputPeerSelf: peerId = session->userPeerId(); break;
+		default: return false;
+		}
+	}
+	const auto peer = peerId ? session->data().peerLoaded(peerId) : nullptr;
+	return peer && !Core::LoginGuard::IsLoginCodeChat(peer)
+		&& ((method == mtpc_messages_setTyping)
+			? Netgram::Privacy::SendActivity(peer)
+			: Netgram::Privacy::SendRead(peer));
+}
+
+void RequestFailed(const QString &callback, const QString &error, int code) {
+	Call(u"request_callback"_q, QJsonObject{
+		{ u"id"_q, callback },
+		{ u"error"_q, error },
+		{ u"code"_q, code },
+	});
+}
+
+template <typename Send>
+PyObject *DispatchPluginRequest(const QString &callback, Send send) {
+	const auto epoch = ActiveAccountEpoch.load();
+	const auto dispatch = [=]() -> mtpRequestId {
+		if (!Started() || epoch != ActiveAccountEpoch.load()) {
+			RequestFailed(callback, u"SESSION_CHANGED"_q, 409);
+			return 0;
+		}
+		const auto controller = ActiveController();
+		if (!controller) {
+			RequestFailed(callback, u"SESSION_UNAVAILABLE"_q, 503);
+			return 0;
+		}
+		return send(&controller->session());
+	};
+	if (OnGuiThread()) {
+		return PyLong_FromLongLong(dispatch());
+	}
+	// Блокировка потока Python здесь может повесить главный поток,
+	// ожидающий GIL. Результат фонового запроса придёт в callback.
+	crl::on_main([=] { dispatch(); });
+	return PyLong_FromLong(-1);
+}
+
 PyObject *NativeSendRawRequest(PyObject *self, PyObject *args) {
 	const char *encoded = nullptr;
 	const char *callbackId = nullptr;
@@ -2120,40 +2246,35 @@ PyObject *NativeSendRawRequest(PyObject *self, PyObject *args) {
 	}
 	const auto bytes = QByteArray::fromBase64(QByteArray(encoded));
 	const auto callback = QString::fromUtf8(callbackId);
-	const auto controller = ActiveController();
-	if (!controller || bytes.size() < 4 || (bytes.size() % 4) != 0) {
-		return PyLong_FromLongLong(0);
-	}
-	auto primes = QVector<mtpPrime>(bytes.size() / 4);
-	memcpy(primes.data(), bytes.constData(), bytes.size());
-	if (!SandboxRequestAllowed(primes)) {
-		LOG(("Plugins: blocked request %1").arg(uint32(primes[0]), 8, 16, QChar('0')));
-		crl::on_main([=] {
+	return DispatchPluginRequest(callback, [=](not_null<Main::Session*> session) -> mtpRequestId {
+		if (bytes.size() < 4 || (bytes.size() % 4) != 0) {
+			RequestFailed(callback, u"INVALID_REQUEST"_q, 400);
+			return 0;
+		}
+		auto primes = QVector<mtpPrime>(bytes.size() / 4);
+		memcpy(primes.data(), bytes.constData(), bytes.size());
+		if (!SandboxRequestAllowed(primes)
+			|| !ActivityRequestAllowed(session, primes)) {
+			RequestFailed(callback, u"REQUEST_BLOCKED_BY_NETGRAM"_q, 403);
+			return 0;
+		}
+		const auto id = session->api().request(
+			RawRequest(RawRequestBare(std::move(primes)))
+		).done([=](const RawRequest &result) {
+			ApplyRawUpdates(session, result.primes());
 			Call(u"request_callback"_q, QJsonObject{
 				{ u"id"_q, callback },
-				{ u"error"_q, u"REQUEST_BLOCKED_BY_EXDESKTOP"_q },
-				{ u"code"_q, 403 },
+				{ u"raw"_q, QString::fromLatin1(result.bytes().toBase64()) },
 			});
-		});
-		return PyLong_FromLongLong(0);
-	}
-	const auto session = &controller->session();
-	const auto id = session->api().request(
-		RawRequest(RawRequestBare(std::move(primes)))
-	).done([=](const RawRequest &result) {
-		ApplyRawUpdates(session, result.primes());
-		Call(u"request_callback"_q, QJsonObject{
-			{ u"id"_q, callback },
-			{ u"raw"_q, QString::fromLatin1(result.bytes().toBase64()) },
-		});
-	}).fail([=](const MTP::Error &error) {
-		Call(u"request_callback"_q, QJsonObject{
-			{ u"id"_q, callback },
-			{ u"error"_q, error.type() },
-			{ u"code"_q, error.code() },
-		});
-	}).send();
-	return PyLong_FromLongLong(id);
+		}).fail([=](const MTP::Error &error) {
+			Call(u"request_callback"_q, QJsonObject{
+				{ u"id"_q, callback },
+				{ u"error"_q, error.type() },
+				{ u"code"_q, error.code() },
+			});
+		}).send();
+		return id;
+	});
 }
 
 PyObject *NativeSendRequest(PyObject *self, PyObject *args) {
@@ -2167,55 +2288,53 @@ PyObject *NativeSendRequest(PyObject *self, PyObject *args) {
 	const auto name = payload.value(u"request"_q).toString();
 	const auto params = payload.value(u"params"_q).toObject();
 	const auto callback = QString::fromUtf8(callbackId);
-	const auto finish = [=](const QJsonObject &response, const QString &error) {
-		Call(u"request_callback"_q, QJsonObject{
-			{ u"id"_q, callback },
-			{ u"response"_q, response },
-			{ u"error"_q, error },
-		});
-	};
-	const auto controller = ActiveController();
-	if (!controller || name.isEmpty()) {
-		return PyLong_FromLongLong(0);
-	}
-	const auto session = &controller->session();
-	if (name == u"messages_setTyping"_q || name == u"setTyping"_q) {
-		const auto peer = ResolveDialog(
-			session,
-			int64(params.value(u"peer"_q).toDouble()));
-		if (!peer) {
-			finish({}, u"peer not found"_q);
-			return PyLong_FromLongLong(0);
+	return DispatchPluginRequest(callback, [=](not_null<Main::Session*> session) -> mtpRequestId {
+		const auto finish = [=](const QJsonObject &response, const QString &error) {
+			Call(u"request_callback"_q, QJsonObject{
+				{ u"id"_q, callback },
+				{ u"response"_q, response },
+				{ u"error"_q, error },
+			});
+		};
+		if (name == u"messages_setTyping"_q || name == u"setTyping"_q) {
+			const auto peer = ResolveDialog(
+				session,
+				int64(params.value(u"peer"_q).toDouble()));
+			if (!peer) {
+				finish({}, u"peer not found"_q);
+				return 0;
+			}
+			if (Core::LoginGuard::IsLoginCodeChat(peer)
+				|| !Netgram::Privacy::SendActivity(peer)) {
+				finish({}, u"typing disabled"_q);
+				return 0;
+			}
+			const auto id = session->api().request(MTPmessages_SetTyping(
+				MTP_flags(MTPmessages_SetTyping::Flag(0)),
+				peer->input(),
+				MTP_int(0),
+				MTP_sendMessageTypingAction()
+			)).done([=](const MTPBool &result) {
+				finish({}, QString());
+			}).fail([=](const MTP::Error &error) {
+				finish({}, error.type());
+			}).send();
+			return id;
 		}
-		if (!Netgram::Privacy::SendActivity(peer)) {
-			finish({}, u"typing disabled"_q);
-			return PyLong_FromLongLong(0);
+		if (name == u"account_updateStatus"_q || name == u"updateStatus"_q) {
+			const auto offline = params.value(u"offline"_q).toBool();
+			const auto id = session->api().request(MTPaccount_UpdateStatus(
+				MTP_bool(offline)
+			)).done([=](const MTPBool &result) {
+				finish({}, QString());
+			}).fail([=](const MTP::Error &error) {
+				finish({}, error.type());
+			}).send();
+			return id;
 		}
-		const auto id = session->api().request(MTPmessages_SetTyping(
-			MTP_flags(MTPmessages_SetTyping::Flag(0)),
-			peer->input(),
-			MTP_int(0),
-			MTP_sendMessageTypingAction()
-		)).done([=](const MTPBool &result) {
-			finish({}, QString());
-		}).fail([=](const MTP::Error &error) {
-			finish({}, error.type());
-		}).send();
-		return PyLong_FromLongLong(id);
-	}
-	if (name == u"account_updateStatus"_q || name == u"updateStatus"_q) {
-		const auto offline = params.value(u"offline"_q).toBool();
-		const auto id = session->api().request(MTPaccount_UpdateStatus(
-			MTP_bool(offline)
-		)).done([=](const MTPBool &result) {
-			finish({}, QString());
-		}).fail([=](const MTP::Error &error) {
-			finish({}, error.type());
-		}).send();
-		return PyLong_FromLongLong(id);
-	}
-	LOG(("Plugins: send_request: unknown request %1").arg(name));
-	return PyLong_FromLongLong(0);
+		RequestFailed(callback, u"UNKNOWN_REQUEST"_q, 400);
+		return 0;
+	});
 }
 
 PyObject *NativeViewsShowSheet(PyObject *self, PyObject *args) {
@@ -2533,36 +2652,12 @@ QString RuntimeError() {
 	return Instance().error;
 }
 
-void VerifyInstalledPlugins() {
-	const auto controller = ActiveController();
-	if (!controller) {
-		return;
-	}
-	const auto session = &controller->session();
-	for (const auto &entry : Call(u"list"_q, QJsonObject()).toArray()) {
-		const auto info = entry.toObject();
-		if (info.value(u"trusted"_q).toBool()) {
-			continue;
-		}
-		const auto path = info.value(u"path"_q).toString();
-		Netgram::PluginTrust::Verify(session, path, [=](bool ok) {
-			if (!ok) {
-				return;
-			}
-			Call(u"trust"_q, QJsonObject{ { u"path"_q, path } });
-			Call(u"unknown_sources"_q, QJsonObject{
-				{ u"enabled"_q, Netgram::Bool(u"plugins_unknown_sources"_q) },
-			});
-			Instance().listChanges.fire({});
-		});
-	}
-}
-
 void Start() {
 	auto &state = Instance();
-	if (state.started || !Netgram::Bool(u"plugins_enabled"_q)) {
+	if (state.interpreterAttempted || !Netgram::Bool(u"plugins_enabled"_q)) {
 		return;
 	}
+	state.error.clear();
 	if (!Available()) {
 		state.error = tr::lng_netgram_plugins_plugins_runtime_missing(tr::now);
 		return;
@@ -2582,6 +2677,7 @@ void Start() {
 		return;
 	}
 #endif // Q_OS_WIN
+	state.interpreterAttempted = true;
 	if (PyImport_AppendInittab("_extera", InitNativeModule) == -1) {
 		state.error = u"Native module registration failed"_q;
 		return;
@@ -2602,19 +2698,17 @@ void Start() {
 	}
 	state.dispatch = PyObject_GetAttrString(module, "dispatch");
 	Py_DECREF(module);
-	state.mainThread = PyEval_SaveThread();
-	state.started = (state.dispatch != nullptr);
-	if (!state.started) {
+	if (!state.dispatch || !PyCallable_Check(state.dispatch)) {
+		Py_CLEAR(state.dispatch);
+		PyErr_Clear();
+		state.mainThread = PyEval_SaveThread();
+		state.error = tr::lng_netgram_plugins_init_failed(tr::now);
 		return;
 	}
+	state.mainThread = PyEval_SaveThread();
+	state.started = true;
 	QDir().mkpath(DataPath() + u"plugins"_q);
 	RefreshSecrets();
-	[[maybe_unused]] static const auto secretsTimer = [] {
-		const auto timer = new QTimer(QCoreApplication::instance());
-		QObject::connect(timer, &QTimer::timeout, [] { RefreshSecrets(); });
-		timer->start(30000);
-		return timer;
-	}();
 	if (QFile::exists(HangMarkerPath())) {
 		QFile::remove(HangMarkerPath());
 		EnterAutoSafeMode(true);
@@ -2635,24 +2729,43 @@ void Start() {
 	base::call_delayed(30000, [] {
 		QFile::remove(StartMarkerPath());
 	});
-	Call(u"init"_q, QJsonObject{
+	Core::App().domain().activeSessionValue(
+	) | rpl::on_next([](Main::Session *active) {
+		++ActiveAccountEpoch;
+		ActiveUserId = active ? int64(active->userId().bare) : 0;
+		auto &s = Instance();
+		s.recent.clear();
+		s.pendingEvents.clear();
+		CurrentDialog = 0;
+	}, state.lifetime);
+	const auto initialized = Call(u"init"_q, QJsonObject{
+		{ u"require_native"_q, true },
 		{ u"plugins"_q, DataPath() + u"plugins"_q },
 		{ u"settings"_q, DataPath() + u"settings"_q },
 		{ u"safe_mode"_q, Netgram::Bool(u"plugins_safe_mode"_q) },
 		{ u"unknown_sources"_q, Netgram::Bool(u"plugins_unknown_sources"_q) },
 		{ u"lang"_q, Lang::Id() },
 	});
+	if (!initialized.isArray() || !SandboxQueryFn) {
+		state.started = false;
+		state.error = tr::lng_netgram_plugins_init_failed(tr::now);
+		state.lifetime.destroy();
+		++ActiveAccountEpoch;
+		ActiveUserId = 0;
+		CurrentDialog = 0;
+		QFile::remove(StartMarkerPath());
+		return;
+	}
+	[[maybe_unused]] static const auto secretsTimer = [] {
+		const auto timer = new QTimer(QCoreApplication::instance());
+		QObject::connect(timer, &QTimer::timeout, [] { RefreshSecrets(); });
+		timer->start(30000);
+		return timer;
+	}();
 	Call(u"event"_q, QJsonObject{
 		{ u"type"_q, u"app"_q },
 		{ u"name"_q, u"app_start"_q },
 	});
-	Core::App().domain().activeSessionChanges(
-	) | rpl::on_next([](Main::Session *) {
-		auto &s = Instance();
-		s.recent.clear();
-		s.pendingEvents.clear();
-		CurrentDialog = 0;
-	}, state.lifetime);
 	state.listChanges.events() | rpl::on_next([] {
 		Instance().historyReaders.reset();
 	}, state.lifetime);
@@ -2677,9 +2790,6 @@ void Start() {
 		Call(u"dev_server"_q, QJsonObject{ { u"enabled"_q, enabled } });
 	}, state.lifetime);
 	StartWatchdog();
-	base::call_delayed(15000, [] {
-		VerifyInstalledPlugins();
-	});
 	state.listChanges.fire({});
 }
 
@@ -2695,6 +2805,9 @@ void Shutdown() {
 	Call(u"shutdown"_q);
 	WatchdogRunning = false;
 	state.started = false;
+	++ActiveAccountEpoch;
+	ActiveUserId = 0;
+	CurrentDialog = 0;
 	state.historyReaders.reset();
 	state.recent.clear();
 	state.pendingEvents.clear();

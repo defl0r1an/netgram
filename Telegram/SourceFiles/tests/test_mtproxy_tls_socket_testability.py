@@ -82,20 +82,40 @@ def test_tls_socket_timers_use_runtime_async_gateway():
 
 
 def test_mtproxy_tls_socket_cpp_smoke_target_is_registered():
-    cmake = read(CMAKE_TESTS)
-    test = read(TLS_SOCKET_TEST)
+    cmake = re.sub(r"#[^\n]*", "", read(CMAKE_TESTS))
+    project = re.sub(r"#[^\n]*", "", read(ROOT / "Telegram" / "CMakeLists.txt"))
+    test = re.sub(r"//[^\n]*", "", read(TLS_SOCKET_TEST))
 
+    def target_sources(script, target):
+        blocks = re.findall(
+            rf"^[ \t]*nice_target_sources\({target}\s+\$\{{src_loc\}}\s+"
+            r"PRIVATE\s+(.*?)^[ \t]*\)", script, re.MULTILINE | re.DOTALL)
+        return {line.strip() for block in blocks for line in block.splitlines()}
+
+    # The smoke executable drives a fake transport. The actual socket
+    # implementation is compiled in the Telegram target.
+    assert "if (DESKTOP_APP_TEST_APPS) include(cmake/tests.cmake) endif()" in (
+        " ".join(project.split()))
     assert "add_executable(test_mtproxy_tls_socket WIN32)" in cmake
-    assert "mtproto/proxy/mtproxy/tls_socket_transport.cpp" in cmake
-    assert "mtproto/proxy/mtproxy/tls_socket.cpp" in cmake
-    assert "tests/test_mtproxy_tls_socket.cpp" in cmake
-    assert "test_mtproxy_tls_socket" in cmake
+    assert "add_dependencies(Telegram test_mtproxy_tls_socket)" in cmake
+    assert "tests/test_mtproxy_tls_socket.cpp" in target_sources(
+        cmake, "test_mtproxy_tls_socket")
+    production = target_sources(project, "Telegram")
+    assert "mtproto/proxy/mtproxy/tls_socket_transport.cpp" in production
+    assert "mtproto/proxy/mtproxy/tls_socket.cpp" in production
     assert "class ScriptedAsync" in test
-    assert "class FakeTlsSocketTransport" in test
+    assert '#include "mtproto/proxy/mtproxy/tls_socket_transport.h"' in test
+    assert '#include "mtproto/proxy/mtproxy/tls_socket_utils.h"' in test
+    assert ("class FakeTlsSocketTransport final : public MTP::details::TlsSocketTransport"
+            in test)
+    main = " ".join(test.split("int main(", 1)[1].split())
     for scenario in (
             "ScenarioSuccessToFirstAppData",
             "ScenarioTimeoutBeforeServerHello",
             "ScenarioTlsAlertAfterClientHello",
             "ScenarioNoAppData",
+            "ScenarioPartialClientHelloWrite",
+            "ScenarioResponseClassification",
             "ScenarioReconnectCancelDropsStaleCallbacks"):
-        assert scenario in test
+        assert f"bool {scenario}()" in test
+        assert f"if (!{scenario}()) {{ return Fail(" in main

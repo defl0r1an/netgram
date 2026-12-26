@@ -6,6 +6,7 @@ ROOT = SOURCE_DIR.parents[1]
 MTPROTO_DIR = SOURCE_DIR / "mtproto"
 CMAKE = ROOT / "Telegram" / "CMakeLists.txt"
 TD_MTPROTO_CMAKE = ROOT / "Telegram" / "cmake" / "td_mtproto.cmake"
+TD_SCHEME_CMAKE = ROOT / "Telegram" / "cmake" / "td_scheme.cmake"
 SETTINGS_EXPERIMENTAL = SOURCE_DIR / "settings" / "settings_experimental.cpp"
 INSTANCE_H = MTPROTO_DIR / "instance" / "mtp_instance.h"
 
@@ -16,7 +17,11 @@ def read(path):
 
 
 def build_lists():
-    return read(CMAKE) + "\n" + read(TD_MTPROTO_CMAKE)
+    cmake = read(CMAKE)
+    for build_file in (TD_MTPROTO_CMAKE, TD_SCHEME_CMAKE):
+        assert f"include(cmake/{build_file.name})" in cmake
+        assert f"tdesktop::{build_file.stem}" in cmake
+    return "\n".join((cmake, read(TD_MTPROTO_CMAKE), read(TD_SCHEME_CMAKE)))
 
 
 def test_transport_sources_live_under_transport_folder():
@@ -106,11 +111,15 @@ def test_experimental_settings_does_not_include_session_private():
 
     assert '#include "mtproto/session/options.h"' in source
     assert '#include "mtproto/session/private/session_private.h"' not in source
-    assert '#include "mtproto/session/private/session_private.h"' not in source
+    assert '#include "mtproto/session/private/' not in source
     assert "MTP::details::kOptionPreferIPv6" in source
 
 
 def test_config_auth_protocol_and_files_have_folders():
+    scheme = read(TD_SCHEME_CMAKE)
+    sources = scheme.split("nice_target_sources(td_scheme ${src_loc}\n", 1)[1].split(")", 1)[0]
+    for suffix in ("cpp", "h"):
+        assert f"mtproto/protocol/mtproto_dump_to_text.{suffix}" in sources.split()
     expected = (
         "config/config_loader.cpp",
         "config/config_loader.h",

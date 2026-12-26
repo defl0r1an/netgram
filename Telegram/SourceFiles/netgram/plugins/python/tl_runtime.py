@@ -161,6 +161,14 @@ class TL_error(TLObject):
         self.text = text
 
 
+class Bool(TLObject):
+    def __bool__(self):
+        return self.constructor == BOOL_TRUE
+
+
+_types["Bool"] = Bool
+
+
 def _to_plain(value):
     if isinstance(value, TLObject):
         return value.to_dict()
@@ -239,7 +247,7 @@ def _load_text(text, is_function_section):
         if not match:
             continue
         name, hex_id, params_text, result = match.groups()
-        if name in ("vector", "true", "boolTrue", "boolFalse", "gzip_packed"):
+        if name in ("vector", "true", "gzip_packed"):
             continue
         if "{" in params_text:
             continue
@@ -493,10 +501,12 @@ def _read_value(reader, type_, top_level=False):
     if type_ == "int256":
         return reader.take(32)
     if type_ == "Bool":
-        value = reader.uint() == BOOL_TRUE
+        constructor = reader.uint()
+        if constructor not in (BOOL_TRUE, BOOL_FALSE):
+            raise ValueError(f"expected Bool, got {constructor:#x}")
         if top_level:
-            return lookup("TL_boolTrue" if value else "TL_boolFalse")()
-        return value
+            return _by_id[constructor].cls()
+        return constructor == BOOL_TRUE
     if type_ == "true":
         return True
     return _read_object(reader)

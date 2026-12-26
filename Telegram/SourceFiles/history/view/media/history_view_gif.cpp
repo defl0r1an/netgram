@@ -47,6 +47,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/view/media_view_open_common.h"
 #include "media/view/media_view_playback_progress.h"
 #include "media/media_common.h"
+#include "netgram/plugins/plugins.h"
 #include "storage/storage_account.h"
 #include "ui/chat/attach/attach_prepare.h"
 #include "ui/chat/chat_style.h"
@@ -212,10 +213,30 @@ Gif::Gif(
 		setDocumentLinks(_data, realParent);
 	} else {
 		setDocumentLinks(_data, realParent, [=] {
-			if (!_data->createMediaView()->canBePlayed()
-				|| !_data->isAnimation()
-				|| _data->isVideoMessage()
-				|| !canPlayInline()) {
+			if (!_data->createMediaView()->canBePlayed()) {
+				return false;
+			}
+			if (_data->isVideoMessage()) {
+				// Only ordinary round videos use the viewer. Leave protected
+				// media and special contexts to the original document handler.
+				const auto attached = _realParent->media();
+				if (_realParent != _parent->data()
+					|| !attached
+					|| attached->document() != _data.get()
+					|| attached->ttlSeconds()
+					|| _realParent->isE2ECloudDecrypted()
+					|| !_realParent->allowsMediaDownloadControls()
+					|| _data->forbidsFileSave()) {
+					return false;
+				}
+				const auto weak = base::make_weak(this);
+				if (Netgram::Plugins::InterceptClientEvent(
+						u"play_message"_q,
+						_realParent)
+					|| !weak) {
+					return true;
+				}
+			} else if (!_data->isAnimation() || !canPlayInline()) {
 				return false;
 			}
 			playAnimation(false);

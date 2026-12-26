@@ -11,7 +11,7 @@
 #include <QtCore/QProcess>
 #include <QtCore/QProcessEnvironment>
 #include <QtCore/QTemporaryDir>
-#include <QtCore/QSemaphore>
+#include <deque>
 #include <mutex>
 
 #include <QtCore/QCryptographicHash>
@@ -709,16 +709,51 @@ QJsonObject InspectFile(
 	return result;
 }
 
-void InspectAsync(const QString &path, const QString &operation, Fn<void(QJsonObject)> done) {
-	const auto runtime = cExeDir() + u"python/"_q;
-	crl::async([=] {
-		static auto available = QSemaphore(2);
-		auto result = QJsonObject();
-		if (available.tryAcquire()) {
-			result = InspectFile(runtime, path, operation);
-			available.release();
+struct Inspection {
+	QString path;
+	QString operation;
+	Fn<void(QJsonObject)> done;
+};
+
+class InspectionQueue final {
+public:
+	void add(Inspection job) {
+		if (_pending.size() >= 16) {
+			job.done(QJsonObject{ { u"netgram_queue_full"_q, true } });
+			return;
 		}
-		crl::on_main([=] { done(result); });
+		_pending.push_back(std::move(job));
+		pump();
+	}
+
+private:
+	void pump() {
+		while (_running < 2 && !_pending.empty()) {
+			auto job = std::move(_pending.front());
+			_pending.pop_front();
+			++_running;
+			const auto runtime = cExeDir() + u"python/"_q;
+			crl::async([this, runtime, job = std::move(job)]() mutable {
+				auto result = InspectFile(runtime, job.path, job.operation);
+				crl::on_main([this,
+						result = std::move(result),
+						done = std::move(job.done)]() mutable {
+					--_running;
+					pump();
+					done(std::move(result));
+				});
+			});
+		}
+	}
+
+	std::deque<Inspection> _pending;
+	int _running = 0;
+};
+
+void InspectAsync(const QString &path, const QString &operation, Fn<void(QJsonObject)> done) {
+	crl::on_main([=, done = std::move(done)]() mutable {
+		static auto queue = InspectionQueue();
+		queue.add({ path, operation, std::move(done) });
 	});
 }
 
@@ -777,7 +812,9 @@ void Scan(const QString &path, Fn<void(Report)> done) {
 		auto report = Report();
 		report.sha256 = scan.value(u"sha256"_q).toString();
 		if (report.sha256.isEmpty() || !scan.value(u"findings"_q).isArray()) {
-			report.error = u"scan failed"_q;
+			report.error = scan.value(u"netgram_queue_full"_q).toBool()
+				? tr::lng_netgram_guard_busy(tr::now)
+				: tr::lng_netgram_plugins_x_guard_failed(tr::now);
 			done(std::move(report));
 			return;
 		}

@@ -204,7 +204,7 @@ void Player::trackSendReceivedTill(
 	Expects(state.duration != kTimeUnknown);
 	Expects(state.receivedTill != kTimeUnknown);
 
-	if (!_remoteLoader || _fullInCacheSinceStart.value_or(false)) {
+	if (localOrCached()) {
 		return;
 	}
 	const auto receivedTill = std::max(
@@ -970,6 +970,10 @@ rpl::producer<bool> Player::fullInCache() const {
 	return _fullInCache.events();
 }
 
+bool Player::localOrCached() const {
+	return !_remoteLoader || _fullInCacheSinceStart.value_or(false);
+}
+
 int64 Player::fileSize() const {
 	return _file->size();
 }
@@ -1066,10 +1070,9 @@ Media::Player::TrackState Player::prepareLegacyState() const {
 	} else if (_options.loop && result.length > 0) {
 		result.position %= result.length;
 	}
-	result.receivedTill = (_remoteLoader
-		&& !_fullInCacheSinceStart.value_or(false))
-		? getCurrentReceivedTill(result.length)
-		: 0;
+	result.receivedTill = localOrCached()
+		? 0
+		: getCurrentReceivedTill(result.length);
 	result.frequency = kMsFrequency;
 	result.fileHeaderSize = _information.headerSize;
 

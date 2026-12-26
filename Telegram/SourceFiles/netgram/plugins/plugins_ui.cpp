@@ -3672,7 +3672,7 @@ void RunGuard(
 			return;
 		}
 		if (!report.ok) {
-			strong->showToast(tr::lng_netgram_plugins_x_guard_failed(tr::now));
+			strong->showToast(report.error);
 			return;
 		}
 		if (report.level == u"high"_q) {
@@ -3994,6 +3994,10 @@ void ShowInstallBox(
 	Netgram::PluginGuard::Inspect(path, [=](QJsonObject meta) {
 		const auto strong = weak.get();
 		if (!strong) {
+			return;
+		}
+		if (meta.value(u"netgram_queue_full"_q).toBool()) {
+			strong->showToast(tr::lng_netgram_guard_busy(tr::now));
 			return;
 		}
 		if (path.endsWith(u".kpm"_q, Qt::CaseInsensitive)) {
@@ -4564,15 +4568,9 @@ void ShowPortResult(
 				true,
 				false);
 			const auto saved = progress.path;
-			const auto sourceTrusted = Call(u"is_trusted"_q, QJsonObject{
-				{ u"path"_q, path },
-			}).toBool();
 			install->setClickedCallback([=] {
 				const auto target = saved;
 				const auto weakController = base::make_weak(controller);
-				if (sourceTrusted) {
-					Call(u"trust"_q, QJsonObject{ { u"path"_q, target } });
-				}
 				crl::on_main([=] {
 					if (const auto strong = weakController.get()) {
 						ShowInstallBox(strong, target, false);

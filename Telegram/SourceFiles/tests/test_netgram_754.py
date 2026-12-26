@@ -48,10 +48,43 @@ def test_plugin_permissions():
         assert f'"{key}"' in extra, key
         assert any("addOptIn(" in line and f'"{key}"' in line for line in ui.splitlines()), key
     assert 'setBool(u"plugins_unknown_sources"_q, true)' not in ui
+    assert "sourceTrusted" not in ui
+    assert 'Call(u"trust"_q, QJsonObject{ { u"path"_q, target } });' not in ui
     native = source(PLUGINS / "plugins.cpp")
     for entry in ("OnSendMessage", "NotifyNewMessage", "InterceptFileOpen", "InterceptClientEvent", "UiHookText"):
         section = native.split(entry + "(", 1)[1].split("\n}", 1)[0]
         assert "IsLoginCodeChat" in section, entry
+
+
+def test_runtime_requires_sandbox():
+    native = source(PLUGINS / "plugins.cpp")
+    start = native.split("void Start() {", 1)[1].split("void Shutdown()", 1)[0]
+    assert start.index("state.interpreterAttempted = true;") < start.index("InitInterpreter(")
+    assert 'u"require_native"_q, true' in start
+    failure = start.index("if (!initialized.isArray() || !SandboxQueryFn)")
+    assert failure < start.index("state.started = false;") < start.index("secretsTimer")
+    assert failure < start.index("app_start") < start.index("StartWatchdog()")
+    assert "if (PySys_AddAuditHook(SandboxAudit, nullptr) < 0)" in native
+    assert "VerifyInstalledPlugins" not in native
+    preflight = source(SRC / "tests/netgram_release_preflight.cpp")
+    assert preflight.index("RuntimeError().isEmpty()") < preflight.index("KPM fixture initially absent")
+
+
+def test_request_boundaries():
+    native = source(PLUGINS / "plugins.cpp")
+    guard = source(PLUGINS / "plugin_guard.cpp")
+    assert "_running < 2" in guard and "_pending.size() >= 16" in guard
+    assert "tryAcquire()" not in guard
+    assert "QProcessEnvironment::systemEnvironment()" in guard
+    assert "child.setProcessEnvironment(clean);" in guard
+    posting = native.split("PyObject *DispatchPluginRequest(", 1)[1].split("PyObject *NativeSendRawRequest(", 1)[0]
+    assert "if (OnGuiThread())" in posting and "crl::on_main" in posting
+    assert posting.index("epoch != ActiveAccountEpoch.load()") < posting.index("ActiveController()")
+    assert native.count("return DispatchPluginRequest(callback,") == 2
+    raw = native.split("PyObject *NativeSendRawRequest(", 1)[1].split("PyObject *NativeSendRequest(", 1)[0]
+    for guard_name in ("!SandboxRequestAllowed(primes)", "!ActivityRequestAllowed(session, primes)"):
+        assert raw.index(guard_name) < raw.index("session->api().request(")
+    assert "CheckActivityForPreflight" not in native
 
 
 def test_privacy():
@@ -125,12 +158,13 @@ def test_preflight_overlay():
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         for name in ("tests/prepare_netgram_release_preflight.py", "tests/netgram_release_preflight.cpp",
-                     "netgram/plugins/plugins_ui.cpp"):
+                     "netgram/plugins/plugins.cpp", "netgram/plugins/plugins_ui.cpp"):
             (root / name).parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(SRC / name, root / name)
         (root / "test").mkdir()
         subprocess.run([sys.executable, "-B", str(root / "tests/prepare_netgram_release_preflight.py")],
                        check=True)
+        assert "CheckActivityForPreflight" in source(root / "netgram/plugins/plugins.cpp")
         scenario = source(root / "test/test_scenario.cpp")
         assert "KPM consent scoped to the inspected file" in scenario
         assert "topic still hidden after restart" in scenario

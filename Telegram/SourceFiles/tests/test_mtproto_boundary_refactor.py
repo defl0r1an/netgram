@@ -227,10 +227,17 @@ def test_connection_checks_use_runtime_and_session_delegate():
     instance = read(INSTANCE_H)
 
     assert ".watchConnectionChecks =" in runtime
-    assert "platformIntegration().connectionCheckRequests(" in runtime
+    watch = function_body(runtime, ".watchConnectionChecks =")
+    assert "platformIntegration().connectionCheckRequests(" in watch
+    assert "callback();" in watch and "}, lifetime);" in watch
     assert "_delegate->runtimeEnvironment().app()" in session
     assert "!_delegate->isKeysDestroyer() && app.watchConnectionChecks" in session
-    assert "captured->checkConnection();" in session
+    dispatch = function_body(session, "app.watchConnectionChecks(")
+    assert "if (const auto captured = _private)" in dispatch
+    queued = function_body(dispatch, "InvokeQueued(captured, [captured]")
+    assert "captured->checkConnection();" in queued
+    assert "_transport.checkConnection();" in function_body(
+        private, "void SessionPrivate::checkConnection(")
     for method in ("connectTimeoutHint(", "setConnectTimeoutHint("):
         assert method in delegate
         assert "_delegate->" + method in private
@@ -240,31 +247,39 @@ def test_connection_checks_use_runtime_and_session_delegate():
 def test_delayed_answers_after_sleep_keep_clock_and_complete_requests():
     source = read(MTPROTO_DIR / "session" / "private" / "receive.cpp")
     delayed = function_body(source, "bool IsDelayedAnswer(")
-    assert "lag <= kMaxServerTimeLag" in delayed
+    assert "return false;" in function_body(delayed, "if (lag <= kMaxServerTimeLag)")
     assert "base::unixtime::mtproto_msg_id() >> 32" in delayed
-    assert "int64(requestMsgId >> 32)" in delayed
+    assert "std::max(int64(requestMsgId>>32),int64(serverTime))" in "".join(delayed.split())
     assert "lag <= idTime - waitStart + kMaxServerTimeLag" in delayed
     receive = function_body(source, "SessionMessageHandler::handleReceived(")
     assert "int64(clientTime) - serverTime" in receive
     assert "(lag < -60) || (lag > kMaxServerTimeLag)" in receive
-    assert "else if (serverTime > clientTime)" in receive
+    assert "base::unixtime::update(serverTime);" in function_body(
+        receive, "else if (serverTime > clientTime)")
 
-    for handler, request_id, lookup, correction in (
+    for handler, request_id, lookup, correction, completion in (
             ("handleBadServerSalt", "resendId", "wasSent(resendId)",
-             "base::unixtime::update(info.serverTime)"),
+             "base::unixtime::update(info.serverTime)", "resend(resendId);"),
             ("handleMsgsStateInfo", "reqMsgId", "stateAndResendRequests.find",
-             "correctUnixtimeWithBadLocal(info.serverTime)"),
+             "correctUnixtimeWithBadLocal(info.serverTime)", "requestsAcked("),
             ("requestsFixTimeSalt", "id.v", "wasSent(id.v)",
-             "correctUnixtimeWithBadLocal(info.serverTime)")):
+             "correctUnixtimeWithBadLocal(info.serverTime)", "return true;")):
         body = function_body(source, "SessionMessageHandler::" + handler + "(")
         guard = f"if (!IsDelayedAnswer({request_id}, info.serverTime))"
-        assert body.index(lookup) < body.index(guard)
+        assert body.index(lookup) < body.index("sessionSalt =") < body.index(guard)
         assert body.count(correction) == 1
-        assert correction in function_body(body, guard)
-        assert "sessionSalt =" not in function_body(body, guard)
+        guarded = function_body(body, guard)
+        assert correction in guarded
+        assert "sessionSalt =" not in guarded
+        assert completion not in guarded
+        assert body.index(guarded) < body.index(completion)
 
     acks = function_body(source, "SessionMessageHandler::handleMsgsAck(")
     assert "msgId == info.outerMsgId" in acks
+    assert "return HandleResult::Ignored;" in function_body(
+        acks, "if (!requestsFixTimeSalt(ids, info))")
+    assert "correctUnixtimeByFastRequest(ids, info.serverTime);" in function_body(
+        acks, "else if (msgId == info.outerMsgId")
     assert acks.index("<= kMaxServerTimeLag") < acks.index("correctUnixtimeByFastRequest(")
     assert acks.index("correctUnixtimeByFastRequest(") < acks.index("requestsAcked(ids)")
 

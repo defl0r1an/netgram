@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 
 
 SOURCE_DIR = Path(__file__).resolve().parents[1]
@@ -170,11 +171,34 @@ def test_session_connection_init_compares_passed_options_to_snapshot():
     source = SESSION_CPP.read_text(encoding="utf-8")
     body = function_body(source, "void SessionData::notifyConnectionInited(")
 
-    assert "_options" not in body
-    assert "current.cloudLangCode == options.cloudLangCode" in body
-    assert "current.systemLangCode == options.systemLangCode" in body
-    assert "current.langPackName == options.langPackName" in body
-    assert "current.proxy == options.proxy" in body
+    # The in-flight snapshot is passed by the RPC handler. Compare it
+    # to the current options while holding the same lock as the writers.
+    guard = re.fullmatch(
+        r"QReadLocker \w+\(&_optionsLock\); if \(([^;{}]+)\) \{ "
+        r"QMutexLocker \w+\(&_ownerMutex\); if \(_owner\) \{ "
+        r"_owner->notifyDcConnectionInited\(\); \} \}", " ".join(body.split()))
+    assert guard
+    expected = {"reInitGeneration == _reInitGeneration"}
+    for field in ("cloudLangCode", "systemLangCode", "langPackName", "proxy"):
+        expected.add(f"options.{field} == _options.{field}")
+    assert set(guard[1].split(" && ")) == expected
+    assert body.count("notifyDcConnectionInited(") == 1
+
+    header = SESSION_CPP.with_suffix(".h").read_text(encoding="utf-8")
+    for signature, write in (
+            ("void setOptions(", "_options = options;"),
+            ("void advanceReInitGeneration()", "++_reInitGeneration;")):
+        writer = function_body(header, signature)
+        assert writer.index("QWriteLocker locker(&_optionsLock);") < writer.index(write)
+
+    receive = (SESSION_CPP.parent / "private" / "receive.cpp").read_text(encoding="utf-8")
+    rpc = function_body(receive, "SessionMessageHandler::handleRpcResult(")
+    error = function_body(rpc, "if (typeId == mtpc_rpc_error)")
+    assert "notifyConnectionInited(" not in error
+    assert rpc.count("notifyConnectionInited(") == 1
+    assert ("} else { _owner->_sessionState.data->notifyConnectionInited( "
+            "*_owner->_sessionState.options, _owner->_sessionState.reInitGeneration); }"
+            in " ".join(rpc.split()))
 
 
 def test_dc_options_copy_constructor_reads_source_under_lock():
@@ -335,13 +359,34 @@ def test_special_config_decrypts_rsa_block_behind_validated_boundary():
 def test_wss_connect_to_host_declares_relay_contract():
     source = WSS_SOCKET_CPP.read_text(encoding="utf-8")
     test = WSS_TEST.read_text(encoding="utf-8")
-    body = function_body(source, "void WssSocket::connectToHost(")
+    destination = '_route.path = u"/apiws?dst="_q + address;'
+    assert destination in test
+    assert "Q_UNUSED(port);" in test
+    for socket in ("WssSocket", "NativeWssSocket"):
+        body = function_body(source, f"void {socket}::connectToHost(")
+        assert "MTProto-over-WSS always connects to the relay route" in body
+        code = re.sub(r"//[^\n]*", "", body)
+        tunnel = function_body(code, "if (_route.tunnel)")
+        assert destination in tunnel
+        assert re.findall(r"\baddress\b", code) == ["address"]
+        assert "Q_UNUSED(port);" in code
+        assert re.findall(r"\bport\b", code) == ["port"]
+        assert "_socket.connectToHost" not in code
+        assert code.count("connectToRelayHost();") == 1
+        fallback = "_usedFallback = PreferRelayFallback(_route);"
+        assert code.index(destination) < code.index(fallback)
+        assert code.strip().endswith("connectToRelayHost();")
 
-    assert "Q_UNUSED(address);" in body
-    assert "Q_UNUSED(port);" in body
-    assert "connectToRelayHost();" in body
-    assert "MTProto-over-WSS always connects to the relay route" in body
-    assert "Q_UNUSED(address);" in test
+        relay = function_body(source, f"void {socket}::connectToRelayHost()")
+        relay = " ".join(relay.split())
+        assert ("const auto host = _usedFallback ? _route.relayHostFallback "
+                ": _route.relayHost;" in relay)
+        if socket == "WssSocket":
+            assert "_socket.setPeerVerifyName(_route.domain);" in relay
+            assert ("_socket.connectToHostEncrypted( host, quint16(_route.relayPort), "
+                    "_route.domain);" in relay)
+        else:
+            assert "_socket.connectToHost(host, quint16(_route.relayPort));" in relay
 
 
 def function_body(text: str, signature: str) -> str:

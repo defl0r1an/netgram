@@ -54,14 +54,27 @@ def test_dns_resolver_cache_is_registered_and_models_singleflight_states():
 
 def test_resolving_connection_subscribes_to_dns_cache_instead_of_resolving():
     source = read(RESOLVING_CPP)
-    constructor = source.split("ResolvingConnection::ResolvingConnection(")[1]
-    constructor = constructor.split("\n}\n")[0]
+    connect = function_body(source, "void ResolvingConnection::connectToServer(")
+    resolve = function_body(source, "void ResolvingConnection::startResolving(")
+    callback = function_body(source, "void ResolvingConnection::domainResolved(")
 
     assert '#include "mtproto/proxy/dns_resolver_cache.h"' in source
-    assert "_runtime->proxyServices().dnsResolver().request(" in constructor
-    assert "&Instance::proxyDomainResolved" not in constructor
-    assert "instance->resolveProxyDomain(host);" not in constructor
-    assert "domainResolved(" in constructor
+    assert "&Instance::proxyDomainResolved" not in source
+    assert "instance->resolveProxyDomain(host);" not in source
+    assert (
+        "if (_proxy.resolvedIPs.empty() || _proxy.resolvedExpireAt < crl::now()) "
+        "{ startResolving(); } else { startRouteAttempts(); }"
+    ) in " ".join(connect.split())
+    assert "if (_resolvingStartedAt || !_child)" in resolve
+    assert "const auto host = _proxy.host;" in resolve
+    request = "_runtime->proxyServices().dnsResolver().request("
+    assert request + "this,host," in "".join(resolve.split())
+    assert "domainResolved(host, ips, expireAt);" in resolve
+    for guard in ("if (_terminal)", "if (host != _proxy.host || !_child)"):
+        assert "return;" in function_body(callback, guard)
+        assert callback.index(guard) < callback.index("_proxy.resolvedExpireAt = expireAt;")
+    assert callback.index("_proxy.resolvedIPs.push_back(ip)") < callback.index(
+        "_routeOrder = routeOrder()") < callback.index("startRouteAttempts()")
 
 
 def test_route_racing_is_bounded_and_delayed():
@@ -84,11 +97,19 @@ def test_route_order_prefers_good_capability_route_before_first_ip():
     source = read(RESOLVING_CPP)
     body = function_body(source, "std::vector<int> ResolvingConnection::routeOrder(")
 
-    assert "_runtime->proxyServices().capabilities().lookup(_proxy)" in body
-    assert "capability.goodRoutes" in body
+    assert "_runtime->proxyServices().capabilities().lookup(_proxy)" in "".join(body.split())
     assert "MtProxy::RouteEndpointFromAddress(" in body
     assert "MtProxy::RouteKey(" in body
-    assert "result.push_back(index)" in body
+    append = function_body(body, "const auto append =")
+    assert "std::find(begin(result), end(result), index) == end(result)" in append
+    assert "result.push_back(index)" in append
+    good = "if (listed(capability.goodRoutes, keyOf(index)))"
+    unknown = "if (!listed(capability.goodRoutes, key)"
+    assert "append(index);" in function_body(body, good)
+    assert "!listed(capability.badRoutes, key)" in body[body.index(unknown):]
+    assert "append(index);" in function_body(body, unknown)
+    assert body.index(good) < body.index(unknown) < body.rindex("for (auto index")
+    assert "append(index);" in body[body.rindex("for (auto index"):]
 
 
 def test_full_connect_timeout_no_longer_scales_linearly_by_ip_count():

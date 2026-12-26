@@ -126,6 +126,44 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(self.call("is_trusted", hash=host.file_sha256(self.path)))
         self.assertFalse(host._unknown_allowed)
 
+    def test_activation_rechecks_content_even_if_file_stats_are_unchanged(self):
+        import os
+        self.call("unknown_sources", enabled=False)
+        self.call("safe_mode", enabled=True)
+        digest = host.file_sha256(self.path)
+        result = self.call("install", path=str(self.path), consent_for_file=True,
+                           expected_id="test_echo", expected_sha256=digest)
+        path = Path(result["path"])
+        self.assertTrue(host.is_trusted_file(str(path)))
+        original = path.stat()
+        path.write_bytes(path.read_bytes().replace(b"Temporary", b"Different"))
+        os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+        self.assertEqual(path.stat().st_size, original.st_size)
+        self.assertEqual(path.stat().st_mtime_ns, original.st_mtime_ns)
+        self.call("safe_mode", enabled=False)
+        self.assertIsNone(host._records["test_echo"].instance)
+        self.assertFalse(self.call("is_trusted", path=str(path)))
+        with self.assertRaises(PermissionError):
+            host._InstalledSource("test_echo", str(path)).get_code("test_echo")
+
+    def test_archive_uses_the_same_bytes_as_approval(self):
+        import exd_elyx
+        archive = self.root / "approved.elyx"
+        with zipfile.ZipFile(archive, "w") as stream:
+            stream.writestr("asset.txt", b"original")
+        digest = host.file_sha256(archive)
+        self.call("unknown_sources", enabled=False)
+        with self.assertRaises(PermissionError):
+            exd_elyx.extract(str(archive), "test_original", check_bytes=host._check_installed_bytes)
+        def confirm(data):
+            with zipfile.ZipFile(archive, "w") as stream:
+                stream.writestr("asset.txt", b"different")
+            self.assertEqual(host._check_installed_bytes(data), digest)
+            return digest
+        self.call("trust", hash=digest)
+        directory = exd_elyx.extract(str(archive), "test_original", check_bytes=confirm)
+        self.assertEqual((Path(directory) / "asset.txt").read_bytes(), b"original")
+
     def test_desktop_filter_needs_permission_and_honors_revocation(self):
         self.call("install", path=str(self.path))
         plugin = host._records["test_echo"].instance
@@ -237,6 +275,38 @@ class RuntimeTests(unittest.TestCase):
             handler.assert_called_once()
             self.assertFalse(host._menu_click({"id": "menu", "context": {"message_id": 1}}))
             clicked.assert_not_called()
+
+    def test_rejected_plugin_requests_release_callbacks(self):
+        import client_utils as bridge
+        import tl_runtime
+        callbacks = (bridge._callbacks, bridge._callback_owners, bridge._raw_types, bridge._raw_names)
+        initial = [dict(values) for values in callbacks]
+        with mock.patch.object(native, "send_request", create=True, return_value=0):
+            self.assertEqual(bridge.send_request({"request": "unknown"}), 0)
+        with mock.patch.object(native, "send_raw_request", create=True, side_effect=PermissionError), \
+                mock.patch.object(tl_runtime, "serialize", return_value=b"test"), \
+                mock.patch.object(tl_runtime, "result_type", return_value="Bool"):
+            with self.assertRaises(PermissionError):
+                bridge._send_raw(object(), bridge.RequestCallback(lambda *_: None))
+        self.assertEqual([dict(values) for values in callbacks], initial)
+
+    def test_scheduled_plugin_request_dispatches_once(self):
+        import client_utils as bridge
+        handles, results = [], []
+
+        def enqueue(payload, handle):
+            handles.append(handle)
+            return -1
+
+        with mock.patch.object(native, "send_request", create=True, side_effect=enqueue):
+            request_id = bridge.send_request({"request": "setTyping"}, lambda r, e: results.append((r, e)))
+        self.assertEqual(request_id, -1)
+        self.assertIn(handles[0], bridge._callbacks)
+        bridge.extera_host_dispatch_callback(handles[0], None, "SESSION_CHANGED")
+        bridge.extera_host_dispatch_callback(handles[0], None, "duplicate")
+        self.assertEqual(len(results), 1)
+        self.assertNotIn(handles[0], bridge._callbacks)
+        self.assertNotIn(handles[0], bridge._callback_owners)
 
     def test_slow_warning_is_bounded_and_resets(self):
         self.call("install", path=str(self.path))

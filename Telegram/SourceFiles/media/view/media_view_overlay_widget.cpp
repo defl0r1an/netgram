@@ -200,13 +200,6 @@ constexpr auto kExactFrameSeekLoadAhead = crl::time(1000);
 constexpr auto kFrameStepThrottleMs = crl::time(150);
 constexpr auto kFrameStepPendingLimit = 4;
 
-// Frame-by-frame history keeps recently shown frames as images, so that
-// stepping between them requires no seeks and no decoding. The size is
-// limited by the memory budget, not by the frames count.
-constexpr auto kFrameStepHistoryBudget = int64(128) * 1024 * 1024;
-constexpr auto kFrameStepHistoryMinFrames = 2;
-constexpr auto kFrameStepHistoryMaxFrames = 24;
-
 // macOS OpenGL renderer fails to render larger texture
 // even though it reports that max texture size is 16384.
 constexpr auto kMaxDisplayImageSize = 4096;
@@ -221,6 +214,24 @@ constexpr auto kLeftSiblingTextureIndex = 1;
 constexpr auto kRightSiblingTextureIndex = 2;
 constexpr auto kStoriesControlsOpacity = 1.;
 constexpr auto kStorySavePromoDuration = 3 * crl::time(1000);
+
+[[nodiscard]] constexpr bool CanSnapToNearestFrame(
+		crl::time position,
+		crl::time receivedTill,
+		crl::time length,
+		bool local) {
+	return local
+		|| (length > 0 && receivedTill >= length)
+		|| (position >= 0
+			&& receivedTill > 0
+			&& position <= receivedTill - kExactFrameSeekLoadAhead);
+}
+
+static_assert(CanSnapToNearestFrame(50, 0, 100, true));
+static_assert(!CanSnapToNearestFrame(50, 0, 100, false));
+static_assert(CanSnapToNearestFrame(99, 100, 100, false));
+static_assert(!CanSnapToNearestFrame(50, 1049, 2000, false));
+static_assert(CanSnapToNearestFrame(50, 1050, 2000, false));
 
 class PipDelegate final : public Pip::Delegate {
 public:
@@ -1655,9 +1666,6 @@ void OverlayWidget::clearStreaming(bool savePosition) {
 			_document,
 			_streamed->instance.player().prepareLegacyState());
 	}
-	_frameStepForwardPending = false;
-	_frameStepPending = 0;
-	frameStepClearHistory();
 	_fullScreenVideo = false;
 	_streamed = nullptr;
 }
@@ -5574,11 +5582,7 @@ void OverlayWidget::initStreamingThumbnail() {
 
 void OverlayWidget::streamingReady(Streaming::Information &&info) {
 	markStreamedReady();
-	if (_frameStepForwardPending) {
-		_frameStepForwardPending = false;
-		frameStepCaptureCurrent();
-	}
-	if (_frameStepPending) {
+	if (_frameStepPending && !_frameStepThrottle.isActive()) {
 		_frameStepThrottle.callOnce(0);
 	}
 	if (videoShown()) {
@@ -5688,13 +5692,8 @@ void OverlayWidget::updatePowerSaveBlocker(
 }
 
 QImage OverlayWidget::transformedShownContent() const {
-	const auto browsing = frameStepBrowsingImage();
 	return transformShownContent(
-		(browsing && videoShown())
-			? *browsing
-			: videoShown()
-			? currentVideoFrameImage()
-			: _staticContent,
+		videoShown() ? currentVideoFrameImage() : _staticContent,
 		finalContentRotation());
 }
 
@@ -5724,20 +5723,6 @@ void OverlayWidget::handleStreamingUpdate(Streaming::Update &&update) {
 	}, [&](PreloadedVideo) {
 		updatePlaybackState();
 	}, [&](UpdateVideo update) {
-		if (_frameStepForwardPending) {
-			_frameStepForwardPending = false;
-			frameStepCaptureCurrent();
-		} else if (frameStepBrowsing()) {
-			// Live playback took over (resumed not through our UI),
-			// drop the frame-by-frame browsing state.
-			frameStepClearHistory();
-		} else if (!_frameStepHistory.empty()
-			&& _frameStepHistory.back().position != update.position) {
-			// Live playback moved past the history, its frames are no
-			// longer adjacent to the current one - drop them, so that
-			// a backwards step never jumps over frames.
-			frameStepClearHistory();
-		}
 		updateContentRect();
 		Core::App().updateNonIdle();
 		updatePlaybackState();
@@ -5750,8 +5735,7 @@ void OverlayWidget::handleStreamingUpdate(Streaming::Update &&update) {
 	}, [](SpeedEstimate) {
 	}, [](MutedByOther) {
 	}, [&](Finished) {
-		_frameStepForwardPending = false;
-		frameStepClearHistory();
+		cancelPendingFrameSteps();
 		updatePlaybackState();
 		if (base::take(_ttlDeferredClose) == _displayGeneration) {
 			close();
@@ -5972,7 +5956,6 @@ void OverlayWidget::playbackControlsRotate() {
 void OverlayWidget::playbackPauseResume() {
 	Expects(_streamed != nullptr);
 
-	_frameStepForwardPending = false;
 	cancelPendingFrameSteps();
 	_streamed->resumeOnCallEnd = false;
 	if (_streamed->instance.player().failed()) {
@@ -5986,12 +5969,6 @@ void OverlayWidget::playbackPauseResume() {
 		_streamedQualityChangeFinished = false;
 		_streamingStartPaused = false;
 		restartAtSeekPosition(0);
-	} else if (frameStepBrowsing()) {
-		// Continue playing from the frame the user is looking at,
-		// not from the (further) live player position.
-		const auto position = _frameStepHistory[_frameStepShown].position;
-		_streamingStartPaused = false;
-		restartAtSeekPosition(position);
 	} else if (_streamed->instance.player().paused()) {
 		_streamed->instance.resume();
 		updatePlaybackState();
@@ -6011,15 +5988,28 @@ void OverlayWidget::flushPendingFrameStep() {
 	if (!_streamed || !_frameStepPending) {
 		return;
 	}
-	if (!_streamed->instance.ready() || _frameStepForwardPending) {
-		// Not ready or the previous forward step is still in progress.
-		_frameStepThrottle.callOnce(kFrameStepThrottleMs);
+	const auto &player = _streamed->instance.player();
+	if (!player.paused()) {
+		cancelPendingFrameSteps();
+		return;
+	} else if (!player.ready()) {
+		// streamingReady() will resume the queue after the pending seek.
 		return;
 	}
+
 	const auto direction = (_frameStepPending > 0) ? 1 : -1;
+	const auto frameSeek = (direction > 0)
+		? Streaming::FrameSeek::Forward
+		: Streaming::FrameSeek::Backward;
+	const auto anchor = player.frameStepAnchor(frameSeek);
+	const auto position = player.videoPosition();
+	if (!anchor || !videoShown() || position == kTimeUnknown) {
+		cancelPendingFrameSteps();
+		return;
+	}
 	_frameStepPending -= direction;
-	seekFrameByDecodedPosition(direction);
 	_frameStepThrottle.callOnce(kFrameStepThrottleMs);
+	startStreamingAt(position, frameSeek, anchor);
 }
 
 void OverlayWidget::seekRelativeTime(crl::time time) {
@@ -6043,16 +6033,18 @@ void OverlayWidget::seekRelativeTime(crl::time time) {
 bool OverlayWidget::exactFrameSeekReady(crl::time position) const {
 	Expects(_streamed != nullptr);
 
-	const auto state = _streamed->instance.player().prepareLegacyState();
-	if (state.length <= 0
-		|| state.length == kTimeUnknown
-		|| state.receivedTill >= state.length) {
-		return true;
-	}
-	if (state.receivedTill <= 0) {
-		return !_document || !_documentMedia->loaded();
-	}
-	return position + kExactFrameSeekLoadAhead <= state.receivedTill;
+	const auto &player = _streamed->instance.player();
+	const auto state = player.prepareLegacyState();
+	const auto local = player.localOrCached()
+		|| (state.receivedTill <= 0
+			&& _documentMedia
+			&& (!_chosenQuality || _chosenQuality == _document)
+			&& _documentMedia->loaded());
+	return CanSnapToNearestFrame(
+		position,
+		state.receivedTill,
+		state.length,
+		local);
 }
 
 Streaming::SeekFramePolicy OverlayWidget::seekFramePolicyForPosition(
@@ -6064,140 +6056,21 @@ Streaming::SeekFramePolicy OverlayWidget::seekFramePolicyForPosition(
 		: Streaming::SeekFramePolicy::AtOrAfter;
 }
 
-void OverlayWidget::seekFrameByDecodedPosition(int direction) {
-	Expects(_streamed != nullptr);
-
-	const auto &state = _streamed->instance.info().video.state;
-	if (state.position == kTimeUnknown
-		|| state.duration == kTimeUnknown
-		|| state.duration == kDurationUnavailable) {
-		return;
-	}
-	if (direction > 0 && frameStepBrowsing()) {
-		frameStepShowHistory(_frameStepShown + 1);
-		return;
-	} else if (direction < 0 && stepVideoFrameBackwardCached()) {
-		return;
-	}
-	const auto &player = _streamed->instance.player();
-	if (!videoShown()
-		|| !player.active()
-		|| !player.paused()
-		|| !player.ready()
-		|| player.finished()
-		|| player.failed()) {
-		return;
-	}
-	frameStepCaptureCurrent();
-	const auto frameSeek = (direction > 0)
-		? Streaming::FrameSeek::Forward
-		: Streaming::FrameSeek::Backward;
-	const auto anchor = player.frameStepAnchor(frameSeek);
-	if (!anchor) {
-		return;
-	}
-	_frameStepForwardPending = true;
-	startStreamingAt(player.videoPosition(), frameSeek, anchor);
-}
-
-bool OverlayWidget::stepVideoFrameBackwardCached() {
-	Expects(_streamed != nullptr);
-
-	if (frameStepBrowsing()) {
-		if (_frameStepShown > 0) {
-			frameStepShowHistory(_frameStepShown - 1);
-			return true;
-		}
-		// History exhausted, fall back to a restart from the browsed
-		// position.
-		return false;
-	}
-	const auto &player = _streamed->instance.player();
-	if (!videoShown()
-		|| !player.active()
-		|| !player.paused()
-		|| player.failed()) {
-		return false;
-	}
-	frameStepCaptureCurrent();
-	const auto count = int(_frameStepHistory.size());
-	const auto position = _streamed->instance.info().video.state.position;
-	if (count >= 2 && _frameStepHistory.back().position == position) {
-		frameStepShowHistory(count - 2);
-		return true;
-	}
-	return false;
-}
-
-bool OverlayWidget::frameStepBrowsing() const {
-	return (_frameStepShown >= 0)
-		&& (_frameStepShown < int(_frameStepHistory.size()));
-}
-
-const QImage *OverlayWidget::frameStepBrowsingImage() const {
-	return frameStepBrowsing()
-		? &_frameStepHistory[_frameStepShown].image
-		: nullptr;
-}
-
-void OverlayWidget::frameStepCaptureCurrent() {
-	if (!videoShown()
-		|| !_streamed->instance.player().ready()
-		|| _streamed->instance.info().video.alpha) {
-		return;
-	}
-	const auto position = _streamed->instance.info().video.state.position;
-	if (position == kTimeUnknown
-		|| (!_frameStepHistory.empty()
-			&& _frameStepHistory.back().position == position)) {
-		return;
-	}
-	auto image = videoFrame();
-	if (image.isNull()) {
-		return;
-	}
-	// Own the pixel data, the streaming pipeline reuses frame buffers.
-	image.detach();
-	_frameStepHistory.push_back({ position, std::move(image) });
-
-	const auto bytes = int64(_frameStepHistory.back().image.sizeInBytes());
-	const auto limit = bytes
-		? std::clamp(
-			int(kFrameStepHistoryBudget / bytes),
-			kFrameStepHistoryMinFrames,
-			kFrameStepHistoryMaxFrames)
-		: kFrameStepHistoryMinFrames;
-	while (int(_frameStepHistory.size()) > limit) {
-		_frameStepHistory.pop_front();
-	}
-}
-
-void OverlayWidget::frameStepShowHistory(int index) {
-	Expects(index >= 0 && index < int(_frameStepHistory.size()));
-
-	// The last history entry always is the live (current) frame.
-	_frameStepShown = (index + 1 == int(_frameStepHistory.size()))
-		? -1
-		: index;
-	updateContentRect();
-	updatePlaybackState();
-}
-
-void OverlayWidget::frameStepClearHistory() {
-	_frameStepHistory.clear();
-	_frameStepShown = -1;
-}
-
-void OverlayWidget::restartAtProgress(float64 progress) {
+std::optional<crl::time> OverlayWidget::seekPositionForProgress(
+		float64 progress) const {
 	Expects(_streamed != nullptr);
 
 	const auto duration = _streamed->instance.info().video.state.duration;
-	if (duration == kTimeUnknown
-		|| duration == kDurationUnavailable) {
-		return;
+	if (duration <= 0 || duration == kDurationUnavailable) {
+		return std::nullopt;
 	}
-	restartAtSeekPosition(
-		duration * std::clamp(progress, 0., 1.));
+	return crl::time(duration * std::clamp(progress, 0., 1.));
+}
+
+void OverlayWidget::restartAtProgress(float64 progress) {
+	if (const auto position = seekPositionForProgress(progress)) {
+		restartAtSeekPosition(*position);
+	}
 }
 
 void OverlayWidget::restartAtSeekPosition(
@@ -6238,7 +6111,6 @@ void OverlayWidget::startStreamingAt(
 		Streaming::SeekFramePolicy policy) {
 	Expects(_streamed != nullptr);
 
-	_frameStepForwardPending = (frameSeek != Streaming::FrameSeek::None);
 	const auto reportSeek = _smtcSink && (_smtcDocument == _document);
 	if (videoShown()) {
 		_streamed->instance.saveFrameToCover();
@@ -6246,9 +6118,6 @@ void OverlayWidget::startStreamingAt(
 		setStaticContent(transformedShownContent());
 		_rotation = saved;
 		updateContentRect();
-	}
-	if (frameSeek == Streaming::FrameSeek::None) {
-		frameStepClearHistory();
 	}
 	const auto overrideDuration = _stories
 		|| (_chosenQuality && _chosenQuality != _document);
@@ -6710,10 +6579,11 @@ void OverlayWidget::storiesSeekFinished(float64 progress) {
 	if (!_streamed) {
 		return;
 	}
-	_streamingStartPaused = !_streamed->pausedBySeek
-		&& !_streamed->instance.player().finished();
-	restartAtProgress(progress);
-	activateControls();
+	if (const auto position = seekPositionForProgress(progress)) {
+		playbackControlsSeekFinished(*position);
+	} else {
+		activateControls();
+	}
 }
 
 float64 OverlayWidget::storiesSiblingOver(Stories::SiblingType type) {
@@ -6814,10 +6684,7 @@ void OverlayWidget::updatePlaybackState() {
 	if (!_streamed->controls && !_stories) {
 		return;
 	}
-	auto state = _streamed->instance.player().prepareLegacyState();
-	if (frameStepBrowsing()) {
-		state.position = _frameStepHistory[_frameStepShown].position;
-	}
+	const auto state = _streamed->instance.player().prepareLegacyState();
 	if (state.position != kTimeUnknown && state.length != kTimeUnknown) {
 		_streamedPosition = state.position;
 		if (_streamed->controls) {
@@ -7191,14 +7058,7 @@ Ui::GL::ChosenRenderer OverlayWidget::chooseRenderer(
 void OverlayWidget::paint(not_null<Renderer*> renderer) {
 	renderer->paintBackground();
 	if (contentShown()) {
-		if (const auto image = frameStepBrowsingImage()
-			; image && videoShown()) {
-			renderer->paintTransformedStaticContent(
-				*image,
-				contentGeometry(),
-				false, // semi-transparent
-				false); // fill transparent background
-		} else if (videoShown()) {
+		if (videoShown()) {
 			renderer->paintTransformedVideoFrame(contentGeometry());
 			if (_streamed->instance.player().ready()) {
 				_streamed->instance.markFrameShown();

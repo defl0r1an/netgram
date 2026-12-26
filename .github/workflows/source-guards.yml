@@ -58,6 +58,9 @@ jobs:
       - name: Test plugin runtime.
         run: python3 Telegram/SourceFiles/tests/test_plugin_runtime.py
 
+      - name: Test plugin API schema.
+        run: python3 -B Telegram/SourceFiles/tests/test_netgram_sdk_schema.py
+
       - name: Test plugin access control.
         run: python3 Telegram/SourceFiles/tests/test_plugin_sandbox.py
 

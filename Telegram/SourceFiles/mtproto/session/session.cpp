@@ -136,6 +136,20 @@ std::optional<SerializedRequest> SessionData::takeToSendRequest(
 	return result;
 }
 
+auto SessionData::findResendingRequest(
+		const base::flat_map<mtpMsgId, mtpRequestId> &ids,
+		bool (*matches)(const SerializedRequest &)) const
+		-> std::optional<std::pair<mtpMsgId, mtpRequestId>> {
+	QReadLocker lock(&_toSendLock);
+	for (const auto &[id, resendingId] : ids) {
+		const auto i = _toSend.find(resendingId);
+		if (i != _toSend.cend() && matches(i->second)) {
+			return std::make_pair(id, resendingId);
+		}
+	}
+	return std::nullopt;
+}
+
 void SessionData::enqueueToSend(const SerializedRequest &request) {
 	QWriteLocker lock(&_toSendLock);
 	auto queued = request;

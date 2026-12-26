@@ -6,12 +6,26 @@ from session_private_sources import read_session_private_sources
 SOURCE_DIR = Path(__file__).resolve().parents[1]
 DIAGNOSTICS_H = SOURCE_DIR / "mtproto" / "proxy" / "diagnostics.h"
 DIAGNOSTICS_CPP = SOURCE_DIR / "mtproto" / "proxy" / "diagnostics.cpp"
-SESSION_CPP = SOURCE_DIR / "mtproto" / "session" / "private" / "session_private.cpp"
+RUNTIME_CPP = SOURCE_DIR / "mtproto" / "runtime" / "runtime_environment.cpp"
 
 
 def read(path):
     assert path.exists(), f"missing expected source file: {path}"
     return path.read_text(encoding="utf-8")
+
+
+def function_body(source, signature):
+    start = source.index(signature)
+    brace = source.index("{", start)
+    depth = 0
+    for i in range(brace, len(source)):
+        if source[i] == "{":
+            depth += 1
+        elif source[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[brace:i + 1]
+    raise AssertionError(f"body not found: {signature}")
 
 
 def mtp_phases():
@@ -39,39 +53,47 @@ def test_every_mtp_phase_is_declared_emitted_and_formatted():
 
 def test_mtp_events_use_the_dedicated_source_channel():
     session = read_session_private_sources()
-    start = session.index("void SessionPrivate::logMtprotoEvent(")
-    body = session[start:session.index("}", start) + 1]
+    body = function_body(session, "void SessionPrivate::logMtprotoEvent(")
+    direct = function_body(body, "if (proxy.type == ProxyData::Type::None)")
+    proxied = function_body(body, "ReportProxyEvent(_runtime,")
     # MTP lifecycle events must land on the MTP source so they are on in
     # release builds alongside the MTProxy transport events, not gated
     # behind debug logging.
-    assert "ProxyDiagnosticsSource::MTP" in body
-    assert ".dc = mtprotoLogDc()" in body
+    assert "WriteProxyDiagnosticsLine(_runtime," in direct
+    assert ".source = ProxyDiagnosticsSource::MTP" in direct
+    for event in (direct, proxied):
+        assert ".phase = phase" in event
+        assert ".dc = mtprotoLogDc()" in event
+
+    diagnostics = read(DIAGNOSTICS_CPP)
+    source = function_body(diagnostics, "ProxyDiagnosticsSource SourceForReport(")
+    assert (
+        "IsMtpDiagnosticsPhase(report.phase) ? ProxyDiagnosticsSource::MTP"
+    ) in " ".join(source.split())
+    phases = function_body(diagnostics, "bool IsMtpDiagnosticsPhase(")
+    assert "return true;" in phases
+    for phase in mtp_phases():
+        assert f"case ProxyDiagnosticsPhase::{phase}:" in phases.split("return true;", 1)[0]
+    runtime = function_body(read(RUNTIME_CPP), "_descriptor.diagnostics.reportProxyEvent =")
+    assert ".source = SourceForReport(report)" in runtime
+    assert ".dc = std::move(report.dc)" in runtime
 
 
 def test_key_lifecycle_events_are_logged():
     session = read_session_private_sources()
 
-    def body(signature):
-        start = session.index(signature)
-        brace = session.index("{", start)
-        depth = 0
-        for i in range(brace, len(session)):
-            if session[i] == "{":
-                depth += 1
-            elif session[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    return session[brace:i + 1]
-        raise AssertionError(f"body not found: {signature}")
+    def body(name):
+        return function_body(session, "void " + name + "(")
 
-    destroy = body("void SessionPrivate::destroyTemporaryKey(")
-    assert "ProxyDiagnosticsPhase::MtpKeyDestroyed" in destroy
-
-    connecting = body("void SessionPrivate::connectToServer(")
-    assert "ProxyDiagnosticsPhase::MtpConnecting" in connecting
-
-    received = body("void SessionPrivate::handleReceived(")
-    assert "ProxyDiagnosticsPhase::MtpFirstDataReceived" in received
-
-    wait_received = body("void SessionPrivate::waitReceivedFailed(")
-    assert "ProxyDiagnosticsPhase::MtpReceiveTimeout" in wait_received
+    assert "_transport.connectToServer(afterConfig);" in body("SessionPrivate::connectToServer")
+    assert "_messageHandler.handleReceived();" in body("SessionPrivate::handleReceived")
+    receive = body("SessionMessageHandler::handleReceived")
+    assert "_transport.noteMtprotoPayloadReceived();" in receive
+    assert "owner->waitReceivedFailed();" in function_body(session, "waitForReceivedTimer(")
+    for handler, phase in (
+            ("SessionPrivate::destroyTemporaryKey", "MtpKeyDestroyed"),
+            ("SessionTransport::connectToServer", "MtpConnecting"),
+            ("SessionTransport::noteMtprotoPayloadReceived", "MtpFirstDataReceived"),
+            ("SessionTransport::waitReceivedFailed", "MtpReceiveTimeout")):
+        pattern = r"logMtprotoEvent\(\s*ProxyDiagnosticsPhase::" + phase + ","
+        assert re.search(pattern, body(handler)), phase

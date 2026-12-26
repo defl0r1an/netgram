@@ -1004,15 +1004,12 @@ std::optional<SessionMessageHandler::HandleResult> SessionMessageHandler::handle
 		}
 	}
 	if (!requestId) {
-		QReadLocker locker(_owner->_sessionState.data->toSendMutex());
-		const auto &toSend = _owner->_sessionState.data->toSendMap();
-		for (const auto &[id, resendingId] : _owner->_requestState.resendingIds) {
-			const auto i = toSend.find(resendingId);
-			if (i != toSend.cend() && IsDestroyAuthKeyRequest(i->second)) {
-				sentMsgId = id;
-				requestId = resendingId;
-				break;
-			}
+		const auto queued = _owner->_sessionState.data->findResendingRequest(
+			_owner->_requestState.resendingIds,
+			IsDestroyAuthKeyRequest);
+		if (queued) {
+			sentMsgId = queued->first;
+			requestId = queued->second;
 		}
 	}
 	if (!requestId) {

@@ -10,6 +10,8 @@ SESSION_CPP = SOURCE_DIR / "mtproto" / "session" / "session.cpp"
 CONNECTION_CPP = SESSION_DIR / "connection.cpp"
 TRANSPORT_CPP = SESSION_DIR / "transport.cpp"
 TRANSPORT_H = SESSION_DIR / "transport.h"
+ABSTRACT_H = SOURCE_DIR / "mtproto" / "transport" / "connection_abstract.h"
+RUNTIME_CPP = SOURCE_DIR / "mtproto" / "runtime" / "runtime_environment.cpp"
 SESSION_PRIVATE_H = SESSION_DIR / "session_private.h"
 AUTH_CPP = SESSION_DIR / "auth.cpp"
 SEND_CPP = SESSION_DIR / "send.cpp"
@@ -72,8 +74,20 @@ def test_session_runtime_bound_sources_include_complete_types():
     assert '#include "mtproto/protocol/mtproto_serialized_request.h"' in read(
         AUTH_FACTORY_CPP)
 
-    connection = read(CONNECTION_CPP)
-    assert ".context = static_cast<QObject*>(_owner.get())," in connection
+    assert "class AbstractConnection : public QObject" in read(ABSTRACT_H)
+    connection = read(CONNECTION_CPP).split(
+        "bool SessionTransport::appendTestConnection(", 1)[1].split("\n}\n", 1)[0]
+    assert (
+        "_owner->_connectionFactory->create(_owner->_runtime,protocol,_owner->thread(),"
+    ) in "".join(connection.split())
+    assert "const auto weak = _state.testConnections.back().data.get();" in connection
+    assert "weak->connectToServer(" in connection
+    assert "if (dialDelay > 0) {" in connection
+    assert "_owner->_runtime->async().singleShot(dialDelay, weak, start);" in connection
+    assert "InvokeQueued(_state.testConnections.back().data, start);" in connection
+    gateway = read(RUNTIME_CPP).split("RuntimeAsyncGateway CreateAsyncGateway(", 1)[1]
+    gateway = gateway.split("\n}\n", 1)[0]
+    assert "QTimer::singleShot(int(delay), context," in gateway
 
     for path in (SESSION_CPP, AUTH_CPP, CONNECTION_CPP, TRANSPORT_CPP):
         assert '#include "mtproto/instance/mtp_instance.h"' in read(path)

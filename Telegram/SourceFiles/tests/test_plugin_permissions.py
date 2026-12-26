@@ -22,7 +22,7 @@ native.sbx_pop=lambda token:owners.pop()
 native.sbx_owner=lambda:owners[-1] if owners else ''
 native.sbx_ticket=lambda:None
 native.sbx_thread_entry=lambda *a:None
-native.sbx_install=lambda *a:hooks.update(decide=a[0],query=a[2])
+native.sbx_install=lambda *a:hooks.update(decide=a[0],query=a[2]) or True
 native.sbx_create_dynamic=_imp.create_dynamic
 native.sbx_create_builtin=_imp.create_builtin
 for name in ['send_message','edit_message','send_request','send_raw_request','send_media']:

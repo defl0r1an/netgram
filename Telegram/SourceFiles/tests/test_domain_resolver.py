@@ -5,6 +5,7 @@ SOURCE_DIR = Path(__file__).resolve().parents[1]
 RESOLVER_H = SOURCE_DIR / "mtproto" / "details" / "mtproto_domain_resolver.h"
 RESOLVER_CPP = SOURCE_DIR / "mtproto" / "details" / "mtproto_domain_resolver.cpp"
 RESOLVING_CPP = SOURCE_DIR / "mtproto" / "proxy" / "resolving_connection.cpp"
+DNS_CACHE_CPP = RESOLVING_CPP.with_name("dns_resolver_cache.cpp")
 
 
 def read(path):
@@ -123,14 +124,35 @@ def test_resolve_outcome_reaches_proxy_diagnostics():
 
 def test_cached_negative_dns_does_not_disable_mtproxy_child():
     source = read(RESOLVING_CPP)
-    constructor = source.split("ResolvingConnection::ResolvingConnection(")[1]
-    constructor = constructor.split("\n}\n")[0]
+    cache = read(DNS_CACHE_CPP)
 
-    assert "cachedNegative" not in constructor
-    assert "_child = nullptr" not in constructor
-    assert "proxy.resolvedIPs.empty()" in constructor
-    assert "_runtime->proxyServices().dnsResolver().request(" in constructor
-    assert "instance->resolveProxyDomain(host);" not in constructor
+    def method(name):
+        return source.split("ResolvingConnection::" + name + "(", 1)[1].split("\n}\n", 1)[0]
+
+    constructor = method("ResolvingConnection")
+    connect = method("connectToServer")
+    resolve = method("startResolving")
+    assert "_child(std::move(child))" in constructor
+    for step in (constructor, connect, resolve):
+        assert "cachedNegative" not in step
+        assert "_child = nullptr" not in step
+        assert "instance->resolveProxyDomain(host);" not in step
+    assert "_proxy.resolvedIPs.empty()" in connect
+    assert "startResolving();" in connect
+    assert "_runtime->proxyServices().dnsResolver().request(" in resolve
+
+    request = cache.split("void DnsResolverCache::request(", 1)[1].split("\n}\n", 1)[0]
+    negative = request.index("entry.state == DnsResolverCacheState::Negative")
+    assert negative < request.index("entry.expireAt > now") < request.index("useCached = true;")
+    assert (
+        "if (useCached) { "
+        "PushResult(receiver, std::move(callback), host, cachedIps, cachedExpireAt);"
+    ) in " ".join(request.split())
+    empty = method("domainResolved").split("if (ips.empty())", 1)[1].split(
+        "return;", 1)[0]
+    assert "ProxyMtproxyTerminalReason::DnsFailed" in empty
+    assert ".terminalUntil = expireAt" in empty
+    assert "emitError(kErrorCodeOther);" in empty
 
 
 if __name__ == "__main__":

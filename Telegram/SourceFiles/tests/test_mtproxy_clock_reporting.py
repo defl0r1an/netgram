@@ -63,10 +63,18 @@ def test_socket_snapshots_both_corrections_at_send_time():
                / "receive.cpp").read_text(encoding="utf-8")
     creator = (SOURCE_DIR / "mtproto" / "auth"
                / "mtproto_dc_key_creator.cpp").read_text(encoding="utf-8")
-    assert receive.count("NoteServerTimeReceived();") == 3
-    assert creator.count("NoteServerTimeReceived();") == 1
-    assert receive.count("base::unixtime::update(") == 3
-    assert creator.count("base::unixtime::update(") == 1
+    # 7.5.4 also corrects the clock from a valid, non-delayed salt reply.
+    # Require the flag immediately before each correction, including that one.
+    for source, count in ((receive, 4), (creator, 1)):
+        lines = [line.strip() for line in source.splitlines() if line.strip()]
+        corrections = [i for i, line in enumerate(lines)
+                       if "base::unixtime::update(" in line]
+        assert len(corrections) == count
+        assert lines.count("NoteServerTimeReceived();") == count
+        assert all(i and lines[i - 1] == "NoteServerTimeReceived();"
+                   for i in corrections)
+    salt = receive.split("if (!IsDelayedAnswer(resendId, info.serverTime)) {", 1)[1]
+    assert "base::unixtime::update(info.serverTime);" in salt.split("}", 1)[0]
 
 
 def test_warning_fires_on_a_missing_reference_and_not_on_a_threshold():

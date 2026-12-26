@@ -4,6 +4,7 @@ import importlib
 import importlib.abc
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -178,10 +179,19 @@ def _digest(path):
     return digest.hexdigest()
 
 
-def extract(path, plugin_id):
+def extract(path, plugin_id, *, check_bytes=None):
     root = plugin_root(plugin_id)
     stamp = os.path.join(root, ".exd_stamp")
-    digest = _digest(path)
+    if check_bytes is None:
+        digest = _digest(path)
+        source_archive = path
+    else:
+        with open(path, "rb") as stream:
+            data = stream.read(16 * 1024 * 1024 + 1)
+        if not data or len(data) > 16 * 1024 * 1024:
+            raise ElyxError("Invalid archive size")
+        digest = check_bytes(data)
+        source_archive = io.BytesIO(data)
     try:
         with open(stamp, encoding="utf-8") as f:
             if f.read().strip() == digest:
@@ -192,7 +202,7 @@ def extract(path, plugin_id):
         shutil.rmtree(root, ignore_errors=True)
     os.makedirs(root, exist_ok=True)
     real_root = os.path.realpath(root)
-    with _open_archive(path) as archive:
+    with _open_archive(source_archive) as archive:
         for info in archive.infolist():
             name = info.filename.replace("\\", "/")
             if name.startswith("/") or ".." in name.split("/") or ":" in name:
@@ -962,7 +972,7 @@ def load(record, host):
     _ensure_api()
     elyx = record.meta.get("elyx") or {}
     layout = elyx.get("layout") or {}
-    root = extract(record.path, record.id)
+    root = extract(record.path, record.id, check_bytes=host._check_installed_bytes)
     package_name = PACKAGE + "." + record.id
     main_path = os.path.join(root, *layout["main"].split("/"))
     main_dir = os.path.dirname(main_path)

@@ -3,7 +3,7 @@ import sys
 
 def install(host, plugins_dir, settings_dir, files_dir, deps_dir, interactive=True):
     if getattr(host, "_exd_sandbox_installed", False):
-        return None
+        return getattr(host, "_bind_windows_owner", None)
     host._exd_sandbox_installed = True
 
     import _imp
@@ -22,6 +22,7 @@ def install(host, plugins_dir, settings_dir, files_dir, deps_dir, interactive=Tr
     # Captured
     native = sys.modules.get("_extera")
     win = sys.platform == "win32"
+    installed = getattr(host, "_records", {})
     darwin = sys.platform == "darwin"
     osmod = sys.modules["nt" if win else "posix"]
     _str = str
@@ -532,6 +533,40 @@ def install(host, plugins_dir, settings_dir, files_dir, deps_dir, interactive=Tr
             pass
 
     # Owner
+    windows_ids, windows_sources = {}, {}
+    if win:
+        load_code, install_code = host.load_all.__code__, host._install.__code__
+
+    def bind_windows_owner(plugin_id, source, check_only=False):
+        # Keep the maps inside the sandbox. Never accept a registration from
+        # plugin code, or let a different spelling take over live callbacks.
+        caller = _getframe(1).f_code
+        if caller is not load_code and caller is not install_code:
+            raise _PermErr("Invalid plugin registration")
+        key = _lower(plugin_id)
+        if source is None and caller is load_code:
+            _dset(windows_ids, key, None)
+            return
+        if _dget(windows_ids, key, plugin_id) != plugin_id:
+            raise _PermErr("Conflicting Windows plugin ID")
+        if caller is install_code:
+            # Installation also removes siblings with a different extension.
+            for suffix in (".plugin", ".elyx", ".eaf"):
+                if _dget(windows_sources, key + suffix, plugin_id) != plugin_id:
+                    raise _PermErr("Conflicting Windows plugin ID")
+        if not check_only:
+            _dset(windows_ids, key, plugin_id)
+            # Manually copied files need not be named after their manifest.
+            _dset(windows_sources, base_name(norm(source)), plugin_id)
+
+    def file_owner(key):
+        if not win:
+            return key
+        # Windows path comparison folds case. Restore only the registered
+        # spelling of that same ID. Permission keys stay exact and separate.
+        owner = _dget(windows_ids, key)
+        return owner if owner is not None and owner in installed else UNKNOWN
+
     def plugin_of(normalized):
         tail = normalized[_len(plugins_root):]
         pieces = [p for p in _split(_replace(tail, "/", sep), sep) if p]
@@ -539,10 +574,16 @@ def install(host, plugins_dir, settings_dir, files_dir, deps_dir, interactive=Tr
             return UNKNOWN
         head = _lower(pieces[0])
         if head in (".data", ".cache", "elyxplugins") and _len(pieces) > 1:
-            return pieces[1]
+            return file_owner(pieces[1])
         name = pieces[0]
+        if win and _len(pieces) == 1 and _ew(name, ".plugin"):
+            owner = _dget(windows_sources, name)
+            if _type(owner) is not _str or file_owner(_lower(owner)) != owner:
+                return UNKNOWN
+            return owner
         cut = _rfind(name, ".")
-        return name[:cut] if cut > 0 else name
+        key = name[:cut] if cut > 0 else name
+        return file_owner(key) if key in windows_ids else key
 
     def scan(frame):
         plugin = None
@@ -1898,8 +1939,11 @@ def install(host, plugins_dir, settings_dir, files_dir, deps_dir, interactive=Tr
 
     # Register
     if native is not None and hasattr(native, "sbx_install"):
-        native.sbx_install(decide, owner_now, query, answer, _imp.create_dynamic, _imp.create_builtin,
-                           PermissionError, ImportError)
+        installed_hook = native.sbx_install(
+            decide, owner_now, query, answer, _imp.create_dynamic, _imp.create_builtin,
+            PermissionError, ImportError)
+        if installed_hook is not True:
+            raise RuntimeError("Native plugin sandbox initialization failed")
         _imp.create_dynamic = native.sbx_create_dynamic
         _imp.create_builtin = native.sbx_create_builtin
         real_start = _thread.start_new_thread
@@ -1943,4 +1987,4 @@ def install(host, plugins_dir, settings_dir, files_dir, deps_dir, interactive=Tr
 
         sys.addaudithook(hook)
     log("installed")
-    return None
+    return bind_windows_owner if win else None

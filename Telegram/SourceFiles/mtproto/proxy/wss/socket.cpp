@@ -1319,9 +1319,9 @@ WssSocket::~WssSocket() {
 
 void WssSocket::connectToHost(const QString &address, int port) {
 	Q_UNUSED(port);
-	// MTProto-over-WSS always connects to the relay route; the DC
-	// endpoint (address, port) is intentionally ignored - the relay routes
-	// to the right data center based on the SNI / Host domain.
+	// MTProto-over-WSS always connects to the relay route. Only a
+	// tunnel uses the DC address in its path. The destination port
+	// always comes from the relay route.
 	if (_route.tunnel) {
 		_route.path = u"/apiws?dst="_q + address;
 	}
@@ -1929,9 +1929,9 @@ NativeWssSocket::~NativeWssSocket() {
 
 void NativeWssSocket::connectToHost(const QString &address, int port) {
 	Q_UNUSED(port);
-	// MTProto-over-WSS always connects to the relay route; the DC
-	// endpoint (address, port) is intentionally ignored - the relay routes
-	// to the right data center based on the SNI / Host domain.
+	// MTProto-over-WSS always connects to the relay route. Only a
+	// tunnel uses the DC address in its path. The destination port
+	// always comes from the relay route.
 	if (_route.tunnel) {
 		_route.path = u"/apiws?dst="_q + address;
 	}

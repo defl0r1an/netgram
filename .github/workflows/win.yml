@@ -413,6 +413,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Plugin SDK dependencies failed' }
           & "$runtime\python.exe" "$env:TBUILD\$env:REPO_NAME\Telegram\SourceFiles\tests\test_plugin_runtime.py"
           if ($LASTEXITCODE -ne 0) { throw 'Plugin runtime tests failed' }
+          & "$runtime\python.exe" -B "$env:TBUILD\$env:REPO_NAME\Telegram\SourceFiles\tests\test_netgram_sdk_schema.py"
+          if ($LASTEXITCODE -ne 0) { throw 'Plugin API schema tests failed' }
           & "$runtime\python.exe" "$env:TBUILD\$env:REPO_NAME\Telegram\SourceFiles\tests\test_plugin_sandbox.py"
           if ($LASTEXITCODE -ne 0) { throw 'Plugin access control tests failed' }
           & "$runtime\python.exe" "$env:TBUILD\$env:REPO_NAME\Telegram\SourceFiles\tests\test_netgram_inspect.py"
@@ -553,6 +555,7 @@ jobs:
                 'avatar: refresh changed image at same size',
                 'chat privacy all rule combinations',
                 'chat privacy overrides',
+                'typed plugin requests respect chat privacy',
                 'local read: fixture with automatic receipts allowed',
                 'local read: clear badges and preserve rule',
                 'chat privacy serialized and isolated',

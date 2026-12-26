@@ -100,6 +100,30 @@ def main():
             trace += "PreflightHash = item.hash;\n"
         text = insert_once(text, anchor, trace + anchor)
     plugin_ui.write_text(text, encoding="utf-8")
+    native = ROOT / "netgram/plugins/plugins.cpp"
+    bridge = insert_once(
+        native.read_text(encoding="utf-8"),
+        "} // namespace Netgram::Plugins",
+        """bool CheckActivityForPreflight(not_null<Main::Session*> session, bool allowRead) {
+	// Only the classifier is called, no requests are sent.
+	const auto peer = mtpPrime(mtpc_inputPeerChannel);
+	const auto target = mtpPrime(191049);
+	const auto typing = mtpBuffer{ mtpPrime(mtpc_messages_setTyping), 0,
+		peer, target, 0, 0, 0, mtpPrime(mtpc_sendMessageTypingAction) };
+	const auto read = mtpBuffer{ mtpPrime(mtpc_messages_readHistory),
+		peer, target, 0, 0, 0, 10 };
+	const auto channel = mtpBuffer{ mtpPrime(mtpc_channels_readHistory),
+		mtpPrime(mtpc_inputChannel), target, 0, 0, 0, 10 };
+	return ActivityRequestAllowed(session, typing) != allowRead
+		&& ActivityRequestAllowed(session, read) == allowRead
+		&& ActivityRequestAllowed(session, channel) == allowRead
+		&& !ActivityRequestAllowed(session, typing.mid(0, 4))
+		&& !ActivityRequestAllowed(session, mtpBuffer{ mtpPrime(mtpc_messages_readMessageContents) });
+}
+
+} // namespace Netgram::Plugins""",
+    )
+    native.write_text(bridge, encoding="utf-8")
     overlay = Path(__file__).with_name("netgram_release_preflight.cpp")
     (ROOT / "test/test_scenario.cpp").write_bytes(overlay.read_bytes())
 
