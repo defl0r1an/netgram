@@ -2387,14 +2387,6 @@ QString Instance::systemVersion() const {
 	return _private->systemVersion();
 }
 
-crl::time Instance::connectTimeoutHint(DcId dcId) const {
-	return _private->connectTimeoutHint(dcId);
-}
-
-void Instance::setConnectTimeoutHint(DcId dcId, crl::time timeout) {
-	_private->setConnectTimeoutHint(dcId, timeout);
-}
-
 void Instance::setUpdatesHandler(Fn<void(const Response&)> handler) {
 	_private->setUpdatesHandler(std::move(handler));
 }

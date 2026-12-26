@@ -34,6 +34,7 @@
 #include "ui/painter.h"
 #include "netgram/plugins/plugin_config.h"
 #include "history/history.h"
+#include "core/login_guard.h"
 #include "history/history_item.h"
 #include "lang/lang_keys.h"
 #include "settings/settings_common.h"
@@ -76,6 +77,7 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
+#include <QtCore/QVersionNumber>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QClipboard>
 #include <QtGui/QCursor>
@@ -111,6 +113,10 @@ void PwShowBox(
 
 [[nodiscard]] QString Subtitle(const QJsonObject &info) {
 	auto parts = QStringList();
+	if (const auto delay = info.value(u"slow_ms"_q).toInt(); delay > 0) {
+		parts.push_back(tr::lng_netgram_slow_label(tr::now) + u" "_q
+			+ QString::number(delay) + u" "_q + tr::lng_netgram_slow_unit(tr::now));
+	}
 	const auto version = info.value(u"version"_q).toString();
 	const auto author = info.value(u"author"_q).toString();
 	if (!version.isEmpty()) {
@@ -686,6 +692,23 @@ void FillPermissions(
 			setExtra(u"webview"_q, enabled ? u"allow"_q : QString());
 		});
 	Ui::AddDividerText(container, tr::lng_netgram_plugin_web_network_about());
+	Ui::AddSubsectionTitle(container, tr::lng_netgram_scope_title());
+	const auto addOptIn = [&](rpl::producer<QString> title, QString key) {
+		AddPermissionToggle(container, std::move(title), extra[key] == u"allow"_q, [=](bool enabled) {
+			setExtra(key, enabled ? u"allow"_q : QString());
+		});
+	};
+	addOptIn(tr::lng_netgram_scope_history(), u"history_read"_q);
+	addOptIn(tr::lng_netgram_scope_folders(), u"folders_read"_q);
+	addOptIn(tr::lng_netgram_scope_playback(), u"player_read"_q);
+	addOptIn(tr::lng_netgram_scope_player(), u"player_control"_q);
+	addOptIn(tr::lng_netgram_scope_compose_read(), u"compose_read"_q);
+	addOptIn(tr::lng_netgram_scope_compose_write(), u"compose_write"_q);
+	addOptIn(tr::lng_netgram_scope_text(), u"ui_filter"_q);
+	addOptIn(tr::lng_netgram_scope_media(), u"media_filter"_q);
+	addOptIn(tr::lng_netgram_scope_files(), u"file_events"_q);
+	addOptIn(tr::lng_netgram_scope_outgoing(), u"outgoing_filter"_q);
+	Ui::AddDividerText(container, tr::lng_netgram_scope_hint());
 	const auto revoke = [=](QString kind, QString key, QString target) {
 		controller->show(Ui::MakeConfirmBox({
 			.text = tr::lng_netgram_plugins_x_plugin_perm_revoke_sure(
@@ -2517,8 +2540,11 @@ void AddSourcePill(
 		not_null<Ui::GenericBox*> box,
 		not_null<Window::SessionController*> controller,
 		bool trusted,
-		Ui::VerticalLayout *container = nullptr) {
-	const auto text = trusted
+		Ui::VerticalLayout *container = nullptr,
+		bool fromCatalog = false) {
+	const auto text = fromCatalog
+		? tr::lng_netgram_kpm_source(tr::now)
+		: trusted
 		? tr::lng_netgram_plugins_plugins_trusted_source(tr::now)
 		: tr::lng_netgram_plugins_plugins_unknown_source(tr::now);
 	const auto &font = st::netgramPluginInstallPillFont;
@@ -2566,7 +2592,9 @@ void AddSourcePill(
 			text);
 	}, widget->lifetime());
 	widget->setClickedCallback([=] {
-		controller->showToast(trusted
+		controller->showToast(fromCatalog
+			? tr::lng_netgram_kpm_signed_info(tr::now)
+			: trusted
 			? tr::lng_netgram_plugins_plugins_trusted_info(tr::now)
 			: tr::lng_netgram_plugins_plugins_unknown_info(tr::now));
 	});
@@ -3091,19 +3119,42 @@ void FillGuardSummary(
 	}
 }
 
+[[nodiscard]] QString CompatibilityText(const QJsonObject &meta, const QString &installed) {
+	const auto data = meta.value(u"compatibility"_q).toObject();
+	const auto version = meta.value(u"version"_q).toString();
+	const auto issues = data.value(u"issues"_q).toArray();
+	auto lines = QStringList();
+	lines.push_back(tr::lng_netgram_compat_title(tr::now)
+		+ u" · "_q + QString::number(data.value(u"score"_q).toInt()) + u"/100"_q);
+	if (issues.contains(u"platform"_q)) lines.push_back(tr::lng_netgram_compat_platform(tr::now));
+	if (issues.contains(u"app"_q)) lines.push_back(tr::lng_netgram_compat_app(tr::now)
+		+ u" "_q + meta.value(u"app_version"_q).toVariant().toString().left(60));
+	if (issues.contains(u"sdk"_q)) lines.push_back(tr::lng_netgram_compat_sdk(tr::now)
+		+ u" "_q + meta.value(u"sdk_version"_q).toVariant().toString().left(60));
+	if (issues.contains(u"mobile"_q)) lines.push_back(tr::lng_netgram_compat_mobile(tr::now));
+	if (issues.contains(u"deps"_q)) lines.push_back(tr::lng_netgram_compat_deps(tr::now));
+	if (!installed.isEmpty()) {
+		const auto before = QVersionNumber::fromString(installed).normalized();
+		const auto after = QVersionNumber::fromString(version).normalized();
+		if (version == installed) {
+			lines.push_back(tr::lng_netgram_compat_same(tr::now));
+		} else if (!before.isNull() && !after.isNull() && after < before) {
+			lines.push_back(tr::lng_netgram_compat_older(tr::now)
+				+ u" ("_q + installed.left(48) + u" → "_q + version.left(48) + u")"_q);
+		}
+	}
+	lines.push_back(tr::lng_netgram_compat_hint(tr::now));
+	return lines.join('\n');
+}
+
 void ShowInstallBoxResolved(
 		not_null<Window::SessionController*> controller,
 		const QString &path,
+		const QJsonObject &meta,
 		bool trusted,
 		std::optional<QString> blocked = std::nullopt,
 		bool runGuard = false) {
-	const auto meta = Call(u"metadata"_q, QJsonObject{
-		{ u"path"_q, path },
-	}).toObject();
-	if (meta.isEmpty()) {
-		controller->showToast(tr::lng_netgram_plugins_plugins_bad_file(tr::now));
-		return;
-	}
+	const auto expectedHash = meta.value(u"sha256"_q).toString();
 	const auto id = meta.value(u"id"_q).toString();
 	auto installed = QString();
 	auto exists = false;
@@ -3181,7 +3232,8 @@ void ShowInstallBoxResolved(
 			label->setMarkedText(line, context);
 			SetupLinks(label, box);
 		}
-		AddSourcePill(box, controller, trusted, left);
+		AddSourcePill(box, controller, trusted, left,
+			meta.value(u"netgram_catalog_verified"_q).toBool());
 		if (meta.value(u"desktop"_q).toBool()) {
 			AddDesktopPillTo(
 				left,
@@ -3202,6 +3254,9 @@ void ShowInstallBoxResolved(
 		if (!description.isEmpty()) {
 			AddDescription(box, WithLinks(description), context, right);
 		}
+		right->add(object_ptr<Ui::FlatLabel>(
+			right, rpl::single(CompatibilityText(meta, installed)), st::boxLabel),
+			st::boxRowPadding);
 		AddThreatsSummary(
 			box,
 			controller,
@@ -3241,6 +3296,9 @@ void ShowInstallBoxResolved(
 				if (!weakBox) {
 					return;
 				}
+				if (report.sha256 != expectedHash) {
+					report.ok = false;
+				}
 				FillGuardSummary(guardBox, controller, path, &report, nullptr);
 				const auto high = report.ok && (report.level == u"high"_q);
 				if (high) {
@@ -3249,8 +3307,10 @@ void ShowInstallBoxResolved(
 					Netgram::PluginGuard::Unblock(report.sha256);
 				}
 				if (*installButton) {
-					(*installButton)->setDisabled(high);
-					*installText = high
+					(*installButton)->setDisabled(high || !report.ok);
+					*installText = !report.ok
+						? tr::lng_netgram_plugins_x_guard_failed(tr::now)
+						: high
 						? tr::lng_netgram_plugins_x_guard_install_blocked(tr::now)
 						: exists
 						? tr::lng_netgram_plugins_plugins_update(tr::now)
@@ -3383,6 +3443,9 @@ void ShowInstallBoxResolved(
 			const auto name = meta.value(u"name"_q).toString();
 			const auto info = Call(u"install"_q, QJsonObject{
 				{ u"path"_q, path },
+				{ u"expected_sha256"_q, expectedHash },
+				{ u"expected_id"_q, id },
+				{ u"consent_for_file"_q, meta.value(u"netgram_file_consent"_q).toBool() },
 			}).toObject();
 			if (info.isEmpty()) {
 				controller->showToast(tr::lng_netgram_plugins_plugins_install_failed(tr::now));
@@ -3476,7 +3539,9 @@ void ShowSourceBox(
 
 void ShowUnknownSourcesWarning(
 		not_null<Window::SessionController*> controller,
-		Fn<void(bool)> done) {
+		Fn<void(bool)> done,
+		bool singleFile,
+		bool fromCatalog) {
 	PwShowBox(controller, Box([=](not_null<Ui::GenericBox*> box) {
 		struct State {
 			rpl::variable<int> left = 30;
@@ -3492,13 +3557,15 @@ void ShowUnknownSourcesWarning(
 		box->addRow(
 			object_ptr<Ui::FlatLabel>(
 				box,
-				tr::lng_netgram_plugins_plugins_unknown(),
+				singleFile ? tr::lng_netgram_allow_one() : tr::lng_netgram_plugins_plugins_unknown(),
 				st::netgramPluginInstallName),
 			QMargins(22, 28, 22, 0),
 			style::al_top);
 		AddColorPill(
 			box,
-			tr::lng_netgram_plugins_plugins_unknown_source(tr::now),
+			fromCatalog
+				? tr::lng_netgram_kpm_source(tr::now)
+				: tr::lng_netgram_plugins_plugins_unknown_source(tr::now),
 			st::netgramPluginInstallShield,
 			[] { return st::historyPeer1UserpicBg->c; });
 		AddGuardCard(
@@ -3507,8 +3574,10 @@ void ShowUnknownSourcesWarning(
 			QString(),
 			st::historyPeer1UserpicBg->c,
 			{
-				tr::lng_netgram_plugins_x_unknown_risk_account(tr::now),
-				tr::lng_netgram_plugins_x_unknown_risk_check(tr::now),
+				singleFile ? tr::lng_netgram_allow_one_info(tr::now)
+					: tr::lng_netgram_plugins_x_unknown_risk_account(tr::now),
+				fromCatalog ? tr::lng_netgram_kpm_signed_info(tr::now)
+					: tr::lng_netgram_plugins_x_unknown_risk_check(tr::now),
 			});
 		AddGuardCard(
 			box,
@@ -3580,10 +3649,12 @@ void ShowBoxInPluginsWindow(
 void ShowGuarded(
 		not_null<Window::SessionController*> controller,
 		const QString &path,
+		const QJsonObject &meta,
 		bool trusted) {
 	ShowInstallBoxResolved(
 		controller,
 		path,
+		meta,
 		trusted,
 		std::nullopt,
 		Netgram::PluginGuard::AutoOnInstall());
@@ -3619,11 +3690,12 @@ void RunGuard(
 	});
 }
 
-void ShowInstallBox(
+void ShowPreparedInstall(
 		not_null<Window::SessionController*> controller,
 		const QString &path,
+		const QJsonObject &meta,
 		bool trusted) {
-	if (const auto hash = Netgram::PluginGuard::FileHash(path);
+	if (const auto hash = meta.value(u"sha256"_q).toString();
 		Netgram::PluginGuard::IsBlocked(hash)) {
 		const auto weak = base::make_weak(controller);
 		Netgram::PluginGuard::Scan(path, [=](Netgram::PluginGuard::Report report) {
@@ -3631,24 +3703,18 @@ void ShowInstallBox(
 			if (!strong) {
 				return;
 			}
-			if (report.ok && report.level != u"high"_q) {
+			if (report.ok && report.sha256 == hash && report.level != u"high"_q) {
 				Netgram::PluginGuard::Unblock(hash);
-				ShowInstallBox(strong, path, trusted);
+				ShowPreparedInstall(strong, path, meta, trusted);
 				return;
 			}
 			ShowInstallBoxResolved(
 				strong,
 				path,
+				meta,
 				trusted,
 				tr::lng_netgram_plugins_x_guard_blocked_before(tr::now));
 		});
-		return;
-	}
-	const auto meta = Call(u"metadata"_q, QJsonObject{
-		{ u"path"_q, path },
-	}).toObject();
-	if (meta.isEmpty()) {
-		controller->showToast(tr::lng_netgram_plugins_plugins_bad_file(tr::now));
 		return;
 	}
 	const auto capabilities = meta.value(u"capabilities"_q).toObject();
@@ -3656,18 +3722,21 @@ void ShowInstallBox(
 		ShowInstallBoxResolved(
 			controller,
 			path,
+			meta,
 			trusted,
 			tr::lng_netgram_plugins_x_plugin_danger_text(tr::now),
 			true);
 		return;
 	}
 	if (trusted) {
-		Call(u"trust"_q, QJsonObject{ { u"path"_q, path } });
-		ShowGuarded(controller, path, true);
+		Call(u"trust"_q, QJsonObject{ { u"hash"_q, meta.value(u"sha256"_q) } });
+		ShowGuarded(controller, path, meta, true);
 		return;
 	}
-	if (Call(u"is_trusted"_q, QJsonObject{ { u"path"_q, path } }).toBool()) {
-		ShowGuarded(controller, path, true);
+	if (Call(u"is_trusted"_q, QJsonObject{
+			{ u"hash"_q, meta.value(u"sha256"_q) },
+		}).toBool()) {
+		ShowGuarded(controller, path, meta, true);
 		return;
 	}
 	controller->showToast(tr::lng_netgram_plugins_x_plugin_checking_source(tr::now));
@@ -3678,10 +3747,10 @@ void ShowInstallBox(
 			return;
 		}
 		if (ok) {
-			Call(u"trust"_q, QJsonObject{ { u"path"_q, path } });
-			ShowGuarded(strong, path, true);
+			Call(u"trust"_q, QJsonObject{ { u"hash"_q, meta.value(u"sha256"_q) } });
+			ShowGuarded(strong, path, meta, true);
 		} else if (Netgram::Bool(u"plugins_unknown_sources"_q)) {
-			ShowGuarded(strong, path, false);
+			ShowGuarded(strong, path, meta, false);
 		} else {
 			const auto again = base::make_weak(strong);
 			ShowUnknownSourcesWarning(strong, [=](bool allowed) {
@@ -3689,12 +3758,10 @@ void ShowInstallBox(
 				if (!allowed || !controller) {
 					return;
 				}
-				Config::Instance().setBool(u"plugins_unknown_sources"_q, true);
-				Call(u"unknown_sources"_q, QJsonObject{
-					{ u"enabled"_q, true },
-				});
-				ShowGuarded(controller, path, false);
-			});
+				auto accepted = meta;
+				accepted.insert(u"netgram_file_consent"_q, true);
+				ShowGuarded(controller, path, accepted, false);
+			}, true, meta.value(u"netgram_catalog_verified"_q).toBool());
 		}
 	});
 }
@@ -3808,10 +3875,14 @@ std::vector<CatalogPlugin> ParsePluginCatalog(const QByteArray &data) {
 	return result;
 }
 
-void ShowPluginCatalog(not_null<Window::SessionController*> controller) {
+void ShowPluginCatalog(
+		not_null<Window::SessionController*> controller,
+		const QStringList &collection = {}) {
 	const auto weak = base::make_weak(controller);
 	PwShowBox(controller, Box([=](not_null<Ui::GenericBox*> box) {
-		box->setTitle(tr::lng_netgram_kpm_title());
+		box->setTitle(collection.isEmpty()
+			? tr::lng_netgram_kpm_title()
+			: tr::lng_netgram_kpm_import());
 		box->setMaxHeight(st::boxMaxListHeight);
 		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 		const auto search = box->addRow(object_ptr<Ui::InputField>(
@@ -3834,9 +3905,28 @@ void ShowPluginCatalog(not_null<Window::SessionController*> controller) {
 					list, tr::lng_netgram_kpm_failed(), st::boxLabel), st::boxRowPadding);
 				return;
 			}
+			if (!collection.isEmpty()) {
+				entries->erase(std::remove_if(entries->begin(), entries->end(), [&](const auto &item) {
+					return !collection.contains(item.id);
+				}), entries->end());
+				if (entries->empty()) {
+					list->clear();
+					list->add(object_ptr<Ui::FlatLabel>(
+						list, tr::lng_netgram_kpm_missing(), st::boxLabel), st::boxRowPadding);
+					return;
+				}
+			}
 			const auto downloading = std::make_shared<bool>(false);
 			const auto fill = [=] {
 				list->clear();
+				if (!collection.isEmpty()) {
+					const auto summary = tr::lng_netgram_kpm_matches(tr::now) + u" "_q
+						+ QString::number(int(entries->size())) + u"/"_q
+						+ QString::number(collection.size()) + u"\n"_q
+						+ tr::lng_netgram_kpm_notice(tr::now);
+					list->add(object_ptr<Ui::FlatLabel>(
+						list, rpl::single(summary), st::boxLabel), st::boxRowPadding);
+				}
 				const auto query = search->getLastText().trimmed();
 				auto count = 0;
 				for (const auto &entry : *entries) {
@@ -3878,10 +3968,10 @@ void ShowPluginCatalog(not_null<Window::SessionController*> controller) {
 							const auto path = file.fileName();
 							file.setAutoRemove(false);
 							file.close();
-							ShowInstallBox(strong, path, false);
+							ShowInstallBox(strong, path, false, item.hash, item.id);
 						});
 					});
-					if (++count == 60) {
+					if (++count == 60 && collection.isEmpty()) {
 						break;
 					}
 				}
@@ -3894,11 +3984,51 @@ void ShowPluginCatalog(not_null<Window::SessionController*> controller) {
 
 } // namespace
 
+void ShowInstallBox(
+		not_null<Window::SessionController*> controller,
+		const QString &path,
+		bool trusted,
+		const QByteArray &catalogHash,
+		const QString &catalogId) {
+	const auto weak = base::make_weak(controller);
+	Netgram::PluginGuard::Inspect(path, [=](QJsonObject meta) {
+		const auto strong = weak.get();
+		if (!strong) {
+			return;
+		}
+		if (path.endsWith(u".kpm"_q, Qt::CaseInsensitive)) {
+			auto ids = QStringList();
+			for (const auto &id : meta.value(u"collection"_q).toArray()) {
+				ids.push_back(id.toString());
+			}
+			if (ids.isEmpty()) {
+				strong->showToast(tr::lng_netgram_kpm_invalid(tr::now));
+			} else {
+				ShowPluginCatalog(strong, ids);
+			}
+			return;
+		}
+		const auto id = meta.value(u"id"_q).toString();
+		const auto hash = meta.value(u"sha256"_q).toString();
+		if (id.isEmpty() || hash.isEmpty()) {
+			strong->showToast(tr::lng_netgram_plugins_plugins_bad_file(tr::now));
+			return;
+		}
+		if (!catalogHash.isEmpty() && (hash.toLatin1() != catalogHash || catalogId != id)) {
+			strong->showToast(tr::lng_netgram_plugin_changed(tr::now));
+			return;
+		}
+		meta.remove(u"netgram_file_consent"_q);
+		meta.insert(u"netgram_catalog_verified"_q, !catalogHash.isEmpty());
+		ShowPreparedInstall(strong, path, meta, trusted);
+	});
+}
+
 void ChooseAndInstall(not_null<Window::SessionController*> controller) {
 	FileDialog::GetOpenPath(
 		Core::App().getFileDialogParent(),
 		tr::lng_netgram_plugins_plugins_install(tr::now),
-		u"netgram Plugin (*.plugin *.elyx *.eaf);;Python (*.py)"_q,
+		u"netgram (*.plugin *.elyx *.eaf *.elyx.zip *.eaf.zip *.kpm);;KPM (*.kpm);;Python (*.py)"_q,
 		[=](FileDialog::OpenResult &&result) {
 			if (!result.paths.isEmpty()) {
 				ShowInstallBox(controller, result.paths.front(), false);
@@ -3957,7 +4087,7 @@ void AddDrawerMenuItems(const Fn<void(QString, Fn<void()>)> &add) {
 void AddMessageMenuItems(
 		not_null<Ui::PopupMenu*> menu,
 		not_null<HistoryItem*> item) {
-	if (!Started()) {
+	if (!Started() || Core::LoginGuard::IsLoginCodeChat(item->history()->peer)) {
 		return;
 	}
 	const auto dialog = DialogId(item->history()->peer);

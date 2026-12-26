@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_item.h"
+#include "netgram/chat_privacy.h"
 #include "netgram/plugins/plugins.h"
 
 #include "api/api_bot.h"
@@ -170,7 +171,7 @@ template <typename T>
 [[nodiscard]] bool ShowTtlMediaAsExpired(
 		not_null<HistoryItem*> item,
 		const MTPMessageMedia &media) {
-	if (AyuSettings::getInstance().saveDeletedMessages()) {
+	if (Netgram::Privacy::UseGlobalMediaRetention(item->history()->peer)) {
 		return false;
 	}
 	if (item->out() || item->hasUnreadMediaFlag()) {
@@ -2001,7 +2002,7 @@ bool HistoryItem::isTtlCoveredMedia() const {
 		return false;
 	} else if (isBurnt()
 		&& !Has<HistoryServiceSelfDestruct>()
-		&& AyuSettings::getInstance().saveDeletedMessages()) {
+		&& Netgram::Privacy::UseGlobalMediaRetention(_history->peer)) {
 		return false;
 	} else if (media->photo()) {
 		return true;
@@ -3252,8 +3253,7 @@ void HistoryItem::clearMediaAsExpired() {
 	}
 
 	unarmMediaDestroy();
-	const auto &settings = AyuSettings::getInstance();
-	if (settings.saveDeletedMessages()) {
+	if (Netgram::Privacy::UseGlobalMediaRetention(_history->peer)) {
 		RemoveComponents(HistoryServiceSelfDestruct::Bit());
 		_history->owner().requestItemViewRefresh(this);
 		return;

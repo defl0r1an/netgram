@@ -1,0 +1,144 @@
+"""Cross-check the release surfaces without running third-party plugin code."""
+import ast
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SRC = Path(__file__).resolve().parents[1]
+PLUGINS = SRC / "netgram/plugins"
+PYTHON = PLUGINS / "python"
+
+
+def source(path):
+    return path.read_text(encoding="utf-8")
+
+
+def assignment(path, name):
+    tree = ast.parse(source(path))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == name:
+            if isinstance(node.value, ast.Tuple):
+                return tuple(assignment(path, entry.id) if isinstance(entry, ast.Name)
+                             else ast.literal_eval(entry) for entry in node.value.elts)
+            return ast.literal_eval(node.value)
+    raise AssertionError(name)
+
+
+def test_plugin_permissions():
+    mapping = assignment(PYTHON / "netgram_api.py", "_SCOPES")
+    permissions = assignment(PYTHON / "metadata_parser.py", "KNOWN_PERMISSIONS")
+    assert set(mapping).issubset(permissions)
+    assert len(mapping) == len(set(mapping.values()))
+    events = assignment(PYTHON / "extera_host.py", "_EVENT_SCOPES")
+    for event in ("reply", "file_open", "incoming", "notification", "player_playlist",
+                  "play_message", "message_menu", "transcribe", "select_message", "send_reaction"):
+        assert "messages.read" in events[event], event
+    for event in ("player_next", "player_prev", "player_stop", "player_playlist", "play_message"):
+        assert "player.control" in events[event], event
+    assert "files.events" in events["send_media"]
+    assert "composer.read" in events["send_media"]
+    assert all(scope in mapping for scopes in events.values() for scope in scopes)
+    ui = source(PLUGINS / "plugins_ui.cpp")
+    sandbox = source(PYTHON / "exd_sandbox.py")
+    extra = sandbox.split("extra_keys = (", 1)[1].split(")", 1)[0]
+    for key in mapping.values():
+        assert f'"{key}"' in extra, key
+        assert any("addOptIn(" in line and f'"{key}"' in line for line in ui.splitlines()), key
+    assert 'setBool(u"plugins_unknown_sources"_q, true)' not in ui
+    native = source(PLUGINS / "plugins.cpp")
+    for entry in ("OnSendMessage", "NotifyNewMessage", "InterceptFileOpen", "InterceptClientEvent", "UiHookText"):
+        section = native.split(entry + "(", 1)[1].split("\n}", 1)[0]
+        assert "IsLoginCodeChat" in section, entry
+
+
+def test_privacy():
+    interactions = source(SRC / "chat_helpers/emoji_interactions.cpp")
+    assert ".localOnly = !Netgram::Privacy::SendActivity" in interactions
+    empty = interactions.split("if (bunch.interactions.empty()) {", 1)[1].split("}", 1)[0]
+    assert "animations.erase(from, till)" in empty
+    privacy = source(SRC / "netgram/chat_privacy.cpp")
+    ttl = privacy.split("bool UseGlobalMediaRetention", 1)[1].split("}", 1)[0]
+    assert "saveDeletedMessages()" in ttl and "&& !RetentionBlocked(peer)" in ttl
+    for name in ("apiwrap.cpp", "history/history_item.cpp",
+                 "media/view/media_view_overlay_widget.cpp", "chat_helpers/ttl_media_layer_widget.cpp",
+                 "history/view/media/history_view_document.cpp"):
+        assert "Privacy::UseGlobalMediaRetention(" in source(SRC / name), name
+
+
+def test_local_read():
+    menu = source(SRC / "window/window_main_menu.cpp")
+    click = menu.split("if (settings.showLReadToggleInDrawer())", 1)[1].split(
+        "if (settings.showSReadToggleInDrawer())", 1)[0]
+    assert "MarkAsReadChatListLocally(" in click
+    helpers = source(SRC / "ayu/utils/telegram_helpers.cpp")
+    local = helpers.split("void MarkAsReadChatListLocally(", 1)[1].split(
+        "void readMentions(", 1)[0]
+    for token in ("setSendReadMessages(", "MarkAsReadChatList(", "MarkAsReadThread(",
+                  "readInbox(", "readTillEnd(", "readMentions(", "readReactions(",
+                  "markAsOnline(", ".request(", ".send(", "Privacy::SendRead("):
+        assert token not in click + local, token
+    for token in ("clearUnreadMentionsFor(", "clearUnreadReactionsFor(",
+                  "setInboxReadTill(", "readTillLocally(", "readTillEndLocally("):
+        assert token in local, token
+    for path, method in (("data/data_replies_list.cpp", "RepliesList::readTillLocally"),
+                         ("data/data_saved_sublist.cpp", "SavedSublist::readTillEndLocally")):
+        body = source(SRC / path).split("void " + method + "(", 1)[1].split("\n}", 1)[0]
+        assert body.index("_readRequestTimer.cancel();") < body.index("setInboxReadTill(")
+        assert ".callOnce(" not in body and ".request(" not in body and ".send(" not in body
+    sublist = source(SRC / "data/data_saved_sublist.cpp").split(
+        "void SavedSublist::sendReadTillRequest()", 1)[1].split("\n}", 1)[0]
+    assert sublist.index("!Netgram::Privacy::SendRead(parentChat)") < sublist.index(
+        "MTPmessages_ReadSavedHistory(")
+
+
+def test_caption_limits():
+    files = source(SRC / "boxes/send_files_box.cpp")
+    assert "field->setMaxLength(2 * maxCaptionLength);" in files
+    assert "_caption->setMaxLength(\n\t\t2 * Data::PremiumLimits" in files
+    assert "Ui::ComputeRealUnicodeCharactersCount(text) - limit" in files
+    assert "!validateLength(file.caption.text)" in files
+
+
+def test_targets_and_translations():
+    cmake = source(SRC.parent / "CMakeLists.txt")
+    languages = [source(SRC.parent / f"Resources/langs/{name}.strings")
+                 for name in ("lang", "netgram_ru")]
+    files = [SRC / "netgram/plugins/plugins_ui.cpp", SRC / "window/window_peer_menu.cpp",
+             SRC / "ayu/ui/settings/settings_appearance.cpp", SRC / "window/window_main_menu.cpp"]
+    for stem in ("netgram/chat_privacy", "netgram/calculator_ui", "netgram/inline_calculator",
+                 "netgram/appearance", "ui/effects/season_snow", "media/player/media_player_music_search"):
+        for suffix in (".h", ".cpp"):
+            name = stem + suffix
+            assert cmake.count(name) == 1, name
+            assert (SRC / name).is_file()
+            files.append(SRC / name)
+    used = set(re.findall(r"tr::(lng_netgram_[a-zA-Z0-9_]+)", "\n".join(map(source, files))))
+    for lang in languages:
+        for key in used:
+            assert lang.count(f'"{key}" =') == 1, key
+
+
+def test_preflight_overlay():
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        for name in ("tests/prepare_netgram_release_preflight.py", "tests/netgram_release_preflight.cpp",
+                     "netgram/plugins/plugins_ui.cpp"):
+            (root / name).parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(SRC / name, root / name)
+        (root / "test").mkdir()
+        subprocess.run([sys.executable, "-B", str(root / "tests/prepare_netgram_release_preflight.py")],
+                       check=True)
+        scenario = source(root / "test/test_scenario.cpp")
+        assert "KPM consent scoped to the inspected file" in scenario
+        assert "topic still hidden after restart" in scenario
+        assert "folder mask changed without resizing" in scenario
+
+
+if __name__ == "__main__":
+    for name, value in list(globals().items()):
+        if name.startswith("test_") and callable(value):
+            value()
+    print("ok")

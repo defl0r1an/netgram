@@ -3354,8 +3354,9 @@ auto ListWidget::startMessageSendingAnimation(
 	auto changes = rpl::merge(
 		session().data().newItemAdded() | rpl::to_empty,
 		geometryValue() | rpl::to_empty);
+	const auto lookup = viewLookup();
 	const auto globalTopLeft = [=](bool live) -> std::optional<QPoint> {
-		const auto view = viewForItem(item);
+		const auto view = lookup(item);
 		if (!view) {
 			return std::nullopt;
 		}
@@ -3367,7 +3368,7 @@ auto ListWidget::startMessageSendingAnimation(
 		.globalTopLeft = globalTopLeft,
 		.changes = std::move(changes),
 		.revealChanges = _itemsRevealHeightChanges.events(),
-		.view = [=] { return viewForItem(item); },
+		.view = [=] { return lookup(item); },
 		.paintContext = [=] { return preparePaintContext({}); },
 	}, textFlightOnly);
 }

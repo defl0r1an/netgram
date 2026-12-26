@@ -11,6 +11,7 @@
 #include "ui/painter.h"
 #include "base/basic_types.h"
 
+#include <atomic>
 #include <QtCore/QMutex>
 #include <QtGui/QPainter>
 #include <QtSvg/QSvgRenderer>
@@ -28,11 +29,13 @@ namespace {
 
 base::flat_map<const IconMask*, QImage> IconMasks;
 QMutex IconMasksMutex;
+base::flat_map<const IconMask*, QImage> IconOverrides;
+std::atomic<uint32> MaskGeneration = 0;
 
 base::flat_map<std::pair<const IconMask*, uint32>, QPixmap> iconPixmaps;
 base::flat_set<IconData*> iconData;
 
-[[nodiscard]] QImage CreateIconMask(
+[[nodiscard]] QImage CreateDefaultIconMask(
 		not_null<const IconMask*> mask,
 		int scale,
 		bool ignoreDpr = false) {
@@ -112,6 +115,43 @@ base::flat_set<IconData*> iconData;
 		Qt::SmoothTransformation);
 }
 
+// Called with IconMasksMutex held, including by private palette copies.
+[[nodiscard]] QImage CreateIconMaskLocked(
+		not_null<const IconMask*> mask,
+		int scale,
+		bool ignoreDpr) {
+	auto result = CreateDefaultIconMask(mask, scale, ignoreDpr);
+	const auto i = IconOverrides.find(mask);
+	if (i == end(IconOverrides)) {
+		return result;
+	}
+	const auto size = result.size();
+	const auto ratio = result.devicePixelRatio();
+	const auto fitted = i->second.scaled(
+		size,
+		Qt::KeepAspectRatio,
+		Qt::SmoothTransformation);
+	result = QImage(size, QImage::Format_ARGB32_Premultiplied);
+	result.fill(Qt::transparent);
+	{
+		auto p = QPainter(&result);
+		p.drawImage(
+			(size.width() - fitted.width()) / 2,
+			(size.height() - fitted.height()) / 2,
+			fitted);
+	}
+	result.setDevicePixelRatio(ratio);
+	return result;
+}
+
+[[nodiscard]] QImage CreateIconMask(
+		not_null<const IconMask*> mask,
+		int scale,
+		bool ignoreDpr = false) {
+	QMutexLocker lock(&IconMasksMutex);
+	return CreateIconMaskLocked(mask, scale, ignoreDpr);
+}
+
 [[nodiscard]] QImage ResolveIconMask(not_null<const IconMask*> mask) {
 	QMutexLocker lock(&IconMasksMutex);
 	if (const auto i = IconMasks.find(mask); i != end(IconMasks)) {
@@ -119,7 +159,7 @@ base::flat_set<IconData*> iconData;
 	}
 	return IconMasks.emplace(
 		mask,
-		CreateIconMask(mask, Scale())
+		CreateIconMaskLocked(mask, Scale(), false)
 	).first->second;
 }
 
@@ -370,6 +410,15 @@ QImage MonoIcon::instance(
 }
 
 void MonoIcon::ensureLoaded() const {
+	// withPalette() copies are not registered in iconData and may live on
+	// other threads. Discard their old masks lazily on the owning thread.
+	const auto generation = MaskGeneration.load(std::memory_order_acquire);
+	if (_maskGeneration != generation) {
+		_maskGeneration = generation;
+		reset();
+		_maskImage = QImage();
+		_colorizedImage = QImage();
+	}
 	if (_size.isValid()) {
 		return;
 	} else if (!_maskImage.isNull()) {
@@ -520,6 +569,31 @@ void Icon::paintInCenter(
 	p.translate(-dx, -dy);
 }
 
+QImage OriginalIconMask(const IconMask *mask) {
+	if (!mask || !readGeneratedSize(mask, Scale()).isEmpty()) {
+		return {};
+	}
+	return colorizeImage(
+		CreateDefaultIconMask(mask, 200, true),
+		QColor(Qt::white));
+}
+
+void SetIconOverrides(std::vector<std::pair<const IconMask*, QImage>> masks) {
+	{
+		QMutexLocker lock(&IconMasksMutex);
+		IconOverrides.clear();
+		for (auto &[mask, image] : masks) {
+			if (mask && !image.isNull()) {
+				image.setDevicePixelRatio(1);
+				IconOverrides.emplace(mask, std::move(image));
+			}
+		}
+		IconMasks.clear();
+		MaskGeneration.fetch_add(1, std::memory_order_release);
+	}
+	ResetIcons();
+}
+
 void ResetIcons() {
 	iconPixmaps.clear();
 	for (const auto data : iconData) {
@@ -533,6 +607,7 @@ void DestroyIcons() {
 
 	QMutexLocker lock(&IconMasksMutex);
 	IconMasks.clear();
+	IconOverrides.clear();
 }
 
 } // namespace internal

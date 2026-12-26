@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "netgram/plugins/plugins.h"
 #include "dialogs/ui/dialogs_topics_view.h"
 
 #include "core/ui_integration.h"
@@ -83,6 +84,13 @@ void TopicsView::prepare(MsgId frontRootId, Fn<void()> customEmojiRepaint) {
 			.customEmojiLoopLimit = kIconLoopCount,
 		});
 		auto topicTitle = topic->titleWithIcon();
+		if (Netgram::Plugins::HasUiHook(u"topic_title"_q)) {
+			const auto text = Netgram::Plugins::UiHookText(
+				u"topic_title"_q, nullptr, topic->peer(), topic->title());
+			if (text && !text->trimmed().isEmpty() && *text != topic->title()) {
+				topicTitle = TextWithEntities{ text->left(128) };
+			}
+		}
 		title.key = key;
 		title.version = topic->titleVersion();
 		title.unread = unread;

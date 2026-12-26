@@ -66,6 +66,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // netgram includes
 #include "ayu/features/forward/ayu_forward.h"
+#include "netgram/calculator_ui.h"
 
 
 namespace {
@@ -818,6 +819,8 @@ bool HasSendText(const QString &text) {
 void InitMessageFieldFade(
 		not_null<Ui::InputField*> field,
 		const style::color &bg) {
+	Netgram::Calculator::Attach(field);
+
 	class Fade final : public Ui::RpWidget {
 	public:
 		using Ui::RpWidget::RpWidget;

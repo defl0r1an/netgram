@@ -2,8 +2,23 @@
 #include "test/test_runner.h"
 #include "test/test_log.h"
 #include "test/test_widgets.h"
+#include "ayu/utils/telegram_helpers.h"
+#include "data/data_replies_list.h"
+#include "history/history.h"
+#include "history/history_unread_things.h"
+#include "data/data_messages.h"
+#include "data/data_search_controller.h"
+#include "media/player/media_player_music_search.h"
+#include "netgram/inline_calculator.h"
+#include "ui/userpic_view.h"
+#include "ui/widgets/fields/input_field.h"
+#include "netgram/appearance.h"
+#include "ui/filter_icons.h"
+#include "ui/style/style_core_icon.h"
+#include <array>
 #include "ui/abstract_button.h"
 #include <QtCore/QFile>
+#include <QtCore/QJsonArray>
 #include <QtCore/QCryptographicHash>
 #include "core/application.h"
 #include "data/data_channel.h"
@@ -17,6 +32,9 @@
 #include "mtproto/config/mtproto_dc_options.h"
 #include "mtproto/instance/mtp_instance.h"
 #include "netgram/plugins/plugins.h"
+#include "netgram/plugins/plugin_config.h"
+#include "core/version.h"
+#include "netgram/chat_privacy.h"
 #include "window/window_controller.h"
 
 namespace Netgram::Plugins {
@@ -100,12 +118,221 @@ void SetupScenario(not_null<Runner*> runner) {
 		},
 	});
 	runner->add({
+		.name = u"inline calculator"_q,
+		.run = [] {
+			using Netgram::Calculator::Evaluate;
+			using Netgram::Calculator::ParseRates;
+			using CalcState = Netgram::Calculator::State;
+			const auto expect = [](const QString &input, const QString &expected) {
+				const auto result = Evaluate(input);
+				Check(result.state == CalcState::Ready && result.text == expected,
+					u"calculator: "_q + input, result.text);
+			};
+			expect(u"=2 + 3 * (4 - 1)"_q, u"11"_q);
+			expect(u"2^3^2="_q, u"512"_q);
+			expect(u"=-2^2 + sqrt(81)"_q, u"5"_q);
+			expect(u"200 − 15%"_q, u"170"_q);
+			expect(u"=15% от 200"_q, u"30"_q);
+			expect(u"=0,1 + 0,2"_q, u"0,3"_q);
+			expect(u"2,5 км в м"_q, u"2500 m"_q);
+			expect(u"90 km/h to m/s"_q, u"25 m/s"_q);
+			expect(u"32 °F → °C"_q, u"0 °C"_q);
+			expect(u"1 GiB to MiB"_q, u"1024 MiB"_q);
+			expect(u"2026-01-02 00:30 UTC в UTC-5"_q, u"2026-01-01 19:30 UTC-5"_q);
+			expect(u"2026-01-02 14:30 UTC+3 to UTC+05:30"_q, u"2026-01-02 17:00 UTC+05:30"_q);
+			Check(Evaluate(u"="_q).state == CalcState::Examples
+				&& Evaluate(u"Встреча в 15:00"_q).state == CalcState::Empty
+				&& Evaluate(u"=2+2\n2+2"_q).state == CalcState::Empty
+				&& Evaluate(QString(256, '1')).state == CalcState::Empty,
+				u"calculator: ordinary and long drafts are ignored"_q);
+			Check(Evaluate(u"=1/0"_q).state == CalcState::Invalid
+				&& Evaluate(u"=1e999"_q).state == CalcState::Invalid
+				&& Evaluate(u"=5 km to kg"_q).state == CalcState::Invalid
+				&& Evaluate(u"=24:61 UTC to UTC+3"_q).state == CalcState::Invalid
+				&& Evaluate(u"=1+abc()"_q).state == CalcState::Invalid
+				&& Evaluate(u"="_q + QString(40, '-') + u"1"_q).state == CalcState::Invalid,
+				u"calculator: invalid input rejected"_q);
+
+			const auto xml = QByteArray(
+				"<?xml version=\"1.0\" encoding=\"windows-1251\"?>"
+				"<ValCurs Date=\"20.12.2026\">"
+				"<Valute><CharCode>USD</CharCode><Nominal>1</Nominal><Value>80,00</Value></Valute>"
+				"<Valute><CharCode>EUR</CharCode><Nominal>1</Nominal><Value>100,00</Value></Valute>"
+				"<Valute><CharCode>JPY</CharCode><Nominal>100</Nominal><Value>50,00</Value></Valute>"
+				"</ValCurs>");
+			const auto rates = ParseRates(xml);
+			Check(rates.date == QDate(2026, 12, 20)
+				&& Evaluate(u"10 USD в RUB"_q).state == CalcState::NeedRates
+				&& Evaluate(u"10 USD в RUB"_q, rates).text == u"800 RUB"_q
+				&& Evaluate(u"$10 to EUR"_q, rates).text == u"8 EUR"_q
+				&& Evaluate(u"200 JPY в рубли"_q, rates).text == u"100 RUB"_q
+				&& Evaluate(u"10 GBP to USD"_q, rates).state == CalcState::NoQuote,
+				u"calculator: offline rates, cross rates and nominal"_q);
+			Check(!ParseRates(xml.left(xml.size() - 3)).date.isValid()
+				&& !ParseRates(QByteArray(xml).replace("80,00", "-1")).date.isValid()
+				&& !ParseRates(QByteArray(xml).replace("USD", "EUR")).date.isValid()
+				&& !ParseRates(QByteArray("<!DOCTYPE x>") + xml).date.isValid(),
+				u"calculator: bad public rate feed rejected"_q);
+		},
+	});
+	runner->add({
+		.name = u"music search"_q,
+		.run = [] {
+			auto &session = Core::App().domain().active().session();
+			auto pages = Media::Player::MusicSearchPages();
+			const auto one = FullMsgId(PeerId(UserId(1)), MsgId(100));
+			const auto two = FullMsgId(PeerId(UserId(2)), MsgId(100));
+			const auto three = FullMsgId(PeerId(UserId(2)), MsgId(90));
+			const auto old = pages.begin();
+			Check(old && pages.loading() && !pages.begin(), u"music: first request only"_q);
+			pages.reset();
+			const auto first = pages.begin();
+			pages.append(old, { one }, one, 1);
+			pages.fail(old);
+			Check(pages.ids().empty() && pages.pending(first), u"music: ignore stale reply"_q);
+			pages.append(first, { one, one, two }, two, 10);
+			Check(pages.more() && pages.ids().size() == 2, u"music: deduplicate in page"_q);
+			Check(pages.offset() == two && pages.rate() == 10, u"music: offset and rate"_q);
+			const auto failed = pages.begin();
+			pages.fail(failed);
+			Check(pages.failed() && pages.more() && pages.offset() == two, u"music: failure keeps offset"_q);
+			const auto retry = pages.begin();
+			Check(pages.remove(one), u"music: remove item"_q);
+			pages.append(retry, { one, two, three }, three, 9);
+			Check(pages.ids().size() == 2 && pages.ids().front() == two, u"music: retry skips old ids"_q);
+			pages.append(pages.begin(), { two }, two, 10);
+			Check(!pages.more() && !pages.begin(), u"music: stop cycle"_q);
+			pages.reset();
+			pages.append(pages.begin(), {}, {}, 0);
+			Check(!pages.more() && pages.ids().empty(), u"music: stop empty page"_q);
+			const auto empty = Api::ParseGlobalMediaResult(
+				&session, MTP_messages_messagesNotModified(MTP_int(0)), false);
+			Check(empty.messageIds.empty() && !empty.offsetPosition, u"music: messagesNotModified"_q);
+		},
+	});
+	runner->add({
+		.name = u"avatars and character count"_q,
+		.run = [] {
+			Check(Ui::ComputeRealUnicodeCharactersCount(u"Я😃!"_q) == 3,
+				u"counter: count a surrogate pair once"_q);
+			auto photos = Ui::ProfileUserpics();
+			auto cloud = std::make_shared<QImage>(
+				96, 96, QImage::Format_ARGB32_Premultiplied);
+			cloud->fill(Qt::red);
+			const auto key = Ui::ProfileUserpics::Key{
+				.peer = 1,
+				.source = cloud->cacheKey(),
+				.pixels = 32,
+				.dpr = 1,
+			};
+			const auto image = cloud->scaled(32, 32);
+			photos.remember(key, cloud, image);
+			Check(photos.lookup(key).cacheKey() == image.cacheKey(),
+				u"profile: reuse rendered avatar"_q);
+			auto other = key;
+			other.dpr = 2;
+			Check(photos.lookup(other).isNull(), u"profile: avoid stale scale"_q);
+			other = key;
+			other.corners = 1;
+			Check(photos.lookup(other).isNull(), u"profile: avoid stale mask"_q);
+			other = key;
+			other.peer = 2;
+			Check(photos.lookup(other).isNull(), u"profile: isolate peers"_q);
+			other = key;
+			++other.source;
+			Check(photos.lookup(other).isNull(), u"profile: avoid stale photo"_q);
+			photos.forget(key.peer);
+			Check(photos.lookup(key).isNull(), u"profile: invalidate on change"_q);
+
+			auto view = Ui::PeerUserpicView();
+			const auto circle = Ui::PeerUserpicShape::Circle;
+			Ui::ValidateUserpicCache(view, cloud.get(), nullptr, 32, circle);
+			const auto first = view.cached.cacheKey();
+			Ui::ValidateUserpicCache(view, cloud.get(), nullptr, 32, circle);
+			Check(first == view.cached.cacheKey(), u"avatar: keep identical image"_q);
+			cloud->fill(Qt::blue);
+			Ui::ValidateUserpicCache(view, cloud.get(), nullptr, 32, circle);
+			Check(view.cached.pixelColor(16, 16) == QColor(Qt::blue),
+				u"avatar: refresh changed image at same size"_q);
+		},
+	});
+	runner->add({
+		.name = u"appearance preferences"_q,
+		.run = [=] {
+			using namespace Netgram::Appearance;
+			Check(SnowLastDay(QDate(2026, 12, 31)) == QDate(2027, 1, 14)
+				&& SnowLastDay(QDate(2027, 1, 14)) == QDate(2027, 1, 14)
+				&& SnowLastDay(QDate(2027, 1, 15)) == QDate(2028, 1, 14),
+				u"one-time snow expiry across new year"_q);
+			const auto snapshot = [] {
+				const auto &icons = Ui::LookupFilterIcon(Ui::FilterIcon::All);
+				return std::array<QImage, 4>{
+					icons.normal->instance(QColor(Qt::black)),
+					icons.active->instance(QColor(Qt::white)),
+					icons.tabs->instance(QColor(Qt::white)),
+					icons.userpic->instance(QColor(Qt::black)),
+				};
+			};
+			const auto before = snapshot();
+			const auto sample = SamplePack();
+			Check(!sample.isEmpty(), u"nonempty sample icon pack"_q);
+			if (phase == u"hide"_q) {
+				Check(CurrentPack().isEmpty() && InstallPack(sample)
+					&& CurrentPack() == sample, u"save sample icon pack"_q);
+				auto invalid = sample;
+				invalid.replace("\"folder.all\"", "\"../file\"");
+				Check(invalid != sample && !InstallPack(invalid)
+					&& !InstallPack(sample.left(75))
+					&& !InstallPack(QByteArray(512 * 1024 + 1, 'a'))
+					&& CurrentPack() == sample,
+					u"reject unknown icons, truncated and oversized packs atomically"_q);
+			} else {
+				Check(CurrentPack() == sample, u"icon pack restored after restart"_q);
+				Check(InstallPack(QByteArray()) && CurrentPack().isEmpty(),
+					u"restore default icon pack"_q);
+			}
+			const auto after = snapshot();
+			for (auto i = 0; i != 4; ++i) {
+				Check(!before[i].isNull() && before[i].size() == after[i].size()
+					&& before[i].devicePixelRatio() == after[i].devicePixelRatio()
+					&& before[i] != after[i],
+					u"folder mask changed without resizing"_q);
+			}
+		},
+	});
+	runner->add({
 		.name = u"forum topic"_q,
 		.run = [=] {
 			auto &session = Core::App().domain().active().session();
 			const auto channel = session.data().channel(ChannelId(191048));
 			channel->setFlags(ChannelDataFlag::Forum | ChannelDataFlag::Left);
 			const auto forum = channel->forum();
+			{
+				using namespace Netgram::Privacy;
+				auto valid = true;
+				for (auto i = 0; i != 27; ++i) {
+					valid = valid && ChatRules::unpack(i).pack() == i;
+				}
+				Check(valid, u"chat privacy all rule combinations"_q);
+				auto &settings = session.settings();
+				const auto previous = settings.chatRules(channel->id);
+				settings.setChatRules(channel->id, { Rule::Block, Rule::Allow, Rule::Block });
+				Check(!SendRead(channel) && !SendRead(channel, true)
+					&& !ReadAfterAction(channel) && SendActivity(channel)
+					&& !SaveDeleted(channel) && RetentionBlocked(channel)
+					&& !UseGlobalMediaRetention(channel), u"chat privacy overrides"_q);
+				auto copy = Main::SessionSettings();
+				copy.addFromSerialized(settings.serialize(), AppVersion);
+				Check(copy.chatRules(channel->id).pack() == settings.chatRules(channel->id).pack()
+					&& !copy.chatRules(session.userPeerId()).pack(),
+					u"chat privacy serialized and isolated"_q);
+				settings.setChatRules(channel->id, { Rule::Allow, Rule::Block, Rule::Allow });
+				Check(SendRead(channel) && !SendActivity(channel) && SaveDeleted(channel)
+					&& !RetentionBlocked(channel),
+					u"chat privacy opposite overrides"_q);
+				settings.setChatRules(channel->id, previous);
+				Check(settings.chatRules(channel->id).pack() == previous.pack(), u"chat privacy reset"_q);
+			}
 			Expects(forum != nullptr);
 			const auto topic = forum->applyTopicAdded(
 				kTopicId, u"Preflight topic"_q, 0, {}, session.userPeerId(), 1, true);
@@ -113,6 +340,25 @@ void SetupScenario(not_null<Runner*> runner) {
 			const auto sibling = forum->applyTopicAdded(
 				MsgId(102), u"Visible topic"_q, 0, {}, session.userPeerId(), 1, true);
 			Expects(sibling != nullptr);
+			{
+				using namespace Netgram::Privacy;
+				auto &settings = session.settings();
+				const auto previous = settings.chatRules(channel->id);
+				settings.setChatRules(channel->id, { Rule::Allow, Rule::Block, Rule::Block });
+				const auto replies = sibling->replies();
+				replies->setInboxReadTill(MsgId(99), 1);
+				sibling->unreadMentions().setCount(1);
+				sibling->unreadReactions().setCount(1);
+				Check(SendRead(channel) && sibling->chatListBadgesState().unread
+					&& sibling->unreadMentions().has() && sibling->unreadReactions().has(),
+					u"local read: fixture with automatic receipts allowed"_q);
+				MarkHistoryAsReadLocally(sibling->history());
+				Check(replies->inboxReadTillId() == sibling->lastKnownServerMessageId()
+					&& replies->unreadCountCurrent() == 0
+					&& !sibling->unreadMentions().has() && !sibling->unreadReactions().has()
+					&& SendRead(channel), u"local read: clear badges and preserve rule"_q);
+				settings.setChatRules(channel->id, previous);
+			}
 			if (phase == u"hide"_q) {
 				Check(topic->inChatList(), u"fixture topic initially visible"_q);
 				forum->setTopicHidden(kTopicId, true);
@@ -142,7 +388,17 @@ void SetupScenario(not_null<Runner*> runner) {
 		.then = [] {
 			Check(InstalledFixture().isEmpty(), u"KPM fixture initially absent"_q);
 			// Test installation without running code from a third-party plugin.
-			(void)Netgram::Plugins::Call(u"safe_mode"_q, { { u"enabled"_q, true } });
+			const auto safeMode = Netgram::Plugins::Call(
+				u"safe_mode"_q,
+				{ { u"enabled"_q, true } });
+			if (!safeMode.isArray()) {
+				Fail(u"KPM safe mode unavailable"_q);
+				return;
+			}
+			Check(safeMode.toArray().isEmpty(), u"KPM safe mode with clean profile"_q);
+			if (!safeMode.toArray().isEmpty()) {
+				return;
+			}
 			Netgram::Plugins::OpenCatalogForPreflight(
 				Core::App().activePrimaryWindow()->sessionController());
 		},
@@ -176,6 +432,9 @@ void SetupScenario(not_null<Runner*> runner) {
 				&& QCryptographicHash::hash(installed.readAll(),
 					QCryptographicHash::Sha256).toHex() == expected,
 				u"installed file matches signed KPM hash"_q);
+			Check(!Netgram::Bool(u"plugins_unknown_sources"_q)
+				&& record.value(u"trusted"_q).toBool(),
+				u"KPM consent scoped to the inspected file"_q);
 			Check(record.value(u"safe_mode"_q).toBool()
 				&& !record.value(u"loaded"_q).toBool(),
 				u"plugin not executed"_q);

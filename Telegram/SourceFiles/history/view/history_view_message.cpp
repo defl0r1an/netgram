@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "netgram/plugins/plugins.h"
 #include "history/view/history_view_message.h"
 
 #include "api/api_suggest_post.h"
@@ -1233,6 +1234,15 @@ void Message::refreshRightBadge() {
 			? delegate()->elementAuthorRank(this)
 			: TextUtilities::RemoveEmoji(TextUtilities::SingleLine(text)))
 	};
+	if (role == BadgeRole::User && !special && !drawChannelBadge
+		&& Netgram::Plugins::HasUiHook(u"member_tag"_q)) {
+		const auto replacement = Netgram::Plugins::UiHookText(
+			u"member_tag"_q, item, item->history()->peer, tagText.text);
+		if (replacement && *replacement != tagText.text) {
+			const auto label = TextUtilities::SingleLine(*replacement).trimmed().left(40);
+			tagText = TextWithEntities{ label.isEmpty() ? QString() : (u"◇ "_q + label) };
+		}
+	}
 	const auto boosts = item->boostsApplied();
 	const auto needBadge = !tagText.empty() || boosts;
 	if (!needBadge) {

@@ -1,3 +1,4 @@
+#include "netgram/chat_privacy.h"
 #include "netgram/plugins/plugins.h"
 #include "netgram/plugins/plugins_ui.h"
 
@@ -15,6 +16,7 @@
 #include "base/random.h"
 #include "core/application.h"
 #include "core/login_guard.h"
+#include <QtWidgets/QApplication>
 #include "core/click_handler_types.h"
 #include "core/file_utilities.h"
 #include "data/data_channel.h"
@@ -87,6 +89,8 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QTimer>
+#include <QtCore/QThread>
+#include <cmath>
 #include <QtCore/QMutex>
 #include <QtCore/QSysInfo>
 #include <QtNetwork/QNetworkInterface>
@@ -108,6 +112,7 @@ struct SandboxAuthKeyAccess {
 
 struct ComposeField {
 	QPointer<QObject> guard;
+	Fn<History*()> history;
 	Fn<QString()> get;
 	Fn<void(const QString&, bool)> set;
 };
@@ -118,24 +123,25 @@ std::vector<ComposeField> &ComposeFields() {
 }
 
 [[nodiscard]] ComposeField *ActiveComposeField() {
+	const auto focused = QApplication::focusWidget();
+	auto candidate = static_cast<ComposeField*>(nullptr);
+	auto ambiguous = false;
 	for (auto &field : ComposeFields()) {
 		const auto widget = qobject_cast<QWidget*>(field.guard.data());
-		if (widget && widget->isVisible() && widget->window()->isActiveWindow()) {
+		if (!widget || !widget->isVisible() || !widget->window()->isActiveWindow()) {
+			continue;
+		}
+		const auto history = field.history();
+		if (!history || Core::LoginGuard::IsLoginCodeChat(history->peer)) {
+			continue;
+		}
+		if (focused && (widget == focused || widget->isAncestorOf(focused))) {
 			return &field;
 		}
+		ambiguous = (candidate != nullptr);
+		candidate = &field;
 	}
-	for (auto &field : ComposeFields()) {
-		const auto widget = qobject_cast<QWidget*>(field.guard.data());
-		if (widget && widget->isVisible()) {
-			return &field;
-		}
-	}
-	for (auto &field : ComposeFields()) {
-		if (field.guard) {
-			return &field;
-		}
-	}
-	return nullptr;
+	return ambiguous ? nullptr : candidate;
 }
 
 
@@ -156,7 +162,8 @@ struct State {
 	bool clientEventInFlight = false;
 	bool uiHookInFlight = false;
 	bool urlFromPlugin = false;
-	std::deque<QJsonObject> recent;
+	std::deque<FullMsgId> recent;
+	std::optional<bool> historyReaders;
 	std::deque<QJsonObject> pendingEvents;
 	bool flushScheduled = false;
 	rpl::lifetime lifetime;
@@ -701,6 +708,23 @@ PyObject *NativeLog(PyObject *self, PyObject *args) {
 		return nullptr;
 	}
 	LOG(("Plugins: %1").arg(QString::fromUtf8(text)));
+	return Py_BuildValue("");
+}
+
+PyObject *NativeSlowPlugin(PyObject *self, PyObject *args) {
+	const char *id = nullptr;
+	int elapsed = 0;
+	if (!PyArg_ParseTuple(args, "si", &id, &elapsed)) {
+		return nullptr;
+	}
+	const auto name = QString::fromUtf8(id).left(32);
+	crl::on_main([=] {
+		ShowToast(tr::lng_netgram_slow_plugin(tr::now) + u" "_q + name
+			+ u" · "_q + QString::number(elapsed) + u" "_q + tr::lng_netgram_slow_unit(tr::now));
+		if (Started()) {
+			notifyListChanged();
+		}
+	});
 	return Py_BuildValue("");
 }
 
@@ -1458,8 +1482,9 @@ PyObject *NativeWebviewOpen(PyObject *self, PyObject *args) {
 	auto netOff = owner.isEmpty() || owner == u"<unknown>"_q
 		|| !SandboxQuery(u"extra_allowed"_q, owner, u"webview"_q).toBool();
 	if (!netOff) {
-		const auto rules = SandboxQuery(u"permissions"_q, owner).toString();
-		const auto net = QJsonDocument::fromJson(rules.toUtf8()).object().value(u"net"_q).toArray();
+		const auto rules = SandboxQuery(u"permissions"_q, owner).toObject();
+		const auto net = rules.value(u"net"_q).toArray();
+		netOff = rules.isEmpty();
 		for (const auto &rule : net) {
 			const auto entry = rule.toObject();
 			if (entry.value(u"key"_q).toString() == u"*"_q
@@ -1543,7 +1568,29 @@ PyObject *NativeSetUiHooks(PyObject *self, PyObject *args) {
 	return result;
 }
 
+[[nodiscard]] bool ScopeAllowed(const QString &key) {
+	if (!QCoreApplication::instance()
+		|| QThread::currentThread() != QCoreApplication::instance()->thread()) {
+		return false;
+	}
+	const auto owner = SandboxOwnerNow();
+	return !owner.isEmpty()
+		&& owner != u"<unknown>"_q
+		&& SandboxQuery(u"extra_allowed"_q, owner, key).toBool();
+}
+
+PyObject *NativeScopeAllowed(PyObject *self, PyObject *args) {
+	const char *scope = nullptr;
+	if (!PyArg_ParseTuple(args, "s", &scope)) {
+		return nullptr;
+	}
+	return PyBool_FromLong(ScopeAllowed(QString::fromUtf8(scope)));
+}
+
 PyObject *NativeDialogsList(PyObject *self, PyObject *args) {
+	if (!ScopeAllowed(u"folders_read"_q)) {
+		return Py_BuildValue("s", "[]");
+	}
 	auto list = QJsonArray();
 	if (const auto controller = ActiveController()) {
 		for (const auto &history : AllHistories(&controller->session())) {
@@ -1565,6 +1612,9 @@ PyObject *NativeDialogsList(PyObject *self, PyObject *args) {
 }
 
 PyObject *NativeDialogFilters(PyObject *self, PyObject *args) {
+	if (!ScopeAllowed(u"folders_read"_q)) {
+		return Py_BuildValue("s", "[]");
+	}
 	auto list = QJsonArray();
 	if (const auto controller = ActiveController()) {
 		const auto session = &controller->session();
@@ -1591,19 +1641,24 @@ PyObject *NativeDialogFilters(PyObject *self, PyObject *args) {
 }
 
 PyObject *NativeComposeGet(PyObject *self, PyObject *args) {
+	if (!ScopeAllowed(u"compose_read"_q)) {
+		return Py_BuildValue("s", "");
+	}
 	const auto field = ActiveComposeField();
 	const auto text = field ? field->get() : QString();
 	return Py_BuildValue("s", text.toUtf8().constData());
 }
 
 PyObject *NativeComposeInfo(PyObject *self, PyObject *args) {
+	if (!ScopeAllowed(u"compose_read"_q)) {
+		return Py_BuildValue("s", "[]");
+	}
 	auto list = QJsonArray();
-	for (const auto &field : ComposeFields()) {
-		const auto widget = qobject_cast<QWidget*>(field.guard.data());
+	if (const auto field = ActiveComposeField()) {
 		list.push_back(QJsonObject{
-			{ u"alive"_q, bool(field.guard) },
-			{ u"visible"_q, widget && widget->isVisible() },
-			{ u"text"_q, field.guard ? field.get() : QString() },
+			{ u"alive"_q, true },
+			{ u"visible"_q, true },
+			{ u"text"_q, field->get() },
 		});
 	}
 	const auto bytes = QJsonDocument(list).toJson(QJsonDocument::Compact);
@@ -1611,21 +1666,36 @@ PyObject *NativeComposeInfo(PyObject *self, PyObject *args) {
 }
 
 PyObject *NativeComposeSet(PyObject *self, PyObject *args) {
+	if (!ScopeAllowed(u"compose_write"_q)) {
+		Py_RETURN_FALSE;
+	}
 	const char *text = nullptr;
 	int append = 0;
 	if (!PyArg_ParseTuple(args, "s|i", &text, &append)) {
 		return nullptr;
 	}
+	const auto current = ActiveComposeField();
+	if (!current || !current->history()) {
+		Py_RETURN_FALSE;
+	}
+	const auto owner = SandboxOwnerNow();
+	const auto guard = current->guard;
+	const auto history = current->history();
 	const auto value = QString::fromUtf8(text);
 	crl::on_main([=] {
-		if (const auto field = ActiveComposeField()) {
+		const auto field = guard ? ActiveComposeField() : nullptr;
+		if (field && field->guard == guard && field->history() == history
+				&& SandboxQuery(u"extra_allowed"_q, owner, u"compose_write"_q).toBool()) {
 			field->set(value, append != 0);
 		}
 	});
-	return Py_BuildValue("");
+	Py_RETURN_TRUE;
 }
 
 PyObject *NativePlayerState(PyObject *self, PyObject *args) {
+	if (!ScopeAllowed(u"player_read"_q)) {
+		return Py_BuildValue("s", "{}");
+	}
 	using Type = AudioMsgId::Type;
 	auto info = QJsonObject();
 	const auto instance = Media::Player::instance();
@@ -1655,7 +1725,9 @@ PyObject *NativePlayerState(PyObject *self, PyObject *args) {
 		info.insert(u"file_name"_q, document->filename());
 		info.insert(u"document_id"_q, QString::number(document->id));
 		const auto session = &document->session();
-		if (const auto item = session->data().message(current.contextId())) {
+		if (const auto item = session->data().message(current.contextId());
+				item && ScopeAllowed(u"history_read"_q)
+				&& !Core::LoginGuard::IsLoginCodeChat(item->history()->peer)) {
 			info.insert(u"message"_q, MessageToJson(item));
 		}
 		break;
@@ -1665,11 +1737,17 @@ PyObject *NativePlayerState(PyObject *self, PyObject *args) {
 }
 
 PyObject *NativePlayerAction(PyObject *self, PyObject *args) {
+	if (!ScopeAllowed(u"player_control"_q)) {
+		Py_RETURN_FALSE;
+	}
 	const char *name = nullptr;
 	double value = 0.;
 	long long dialog = 0;
 	if (!PyArg_ParseTuple(args, "s|dL", &name, &value, &dialog)) {
 		return nullptr;
+	}
+	if (!std::isfinite(value) || std::abs(value) > 9007199254740991.) {
+		Py_RETURN_FALSE;
 	}
 	const auto action = QString::fromUtf8(name);
 	crl::on_main([=] {
@@ -1828,19 +1906,28 @@ PyObject *NativePeerInfo(PyObject *self, PyObject *args) {
 }
 
 PyObject *NativeGetHistory(PyObject *self, PyObject *args) {
+	if (!ScopeAllowed(u"history_read"_q)) {
+		return Py_BuildValue("s", "[]");
+	}
 	long long dialog = 0;
 	int limit = 20;
 	if (!PyArg_ParseTuple(args, "L|i", &dialog, &limit)) {
 		return nullptr;
 	}
 	limit = std::clamp(limit, 1, 500);
+	const auto session = Core::App().maybePrimarySession();
+	if (!session || (ActiveController() && &ActiveController()->session() != session)) {
+		return Py_BuildValue("s", "[]");
+	}
 	auto &state = Instance();
 	auto array = QJsonArray();
 	for (auto it = state.recent.rbegin()
 		; it != state.recent.rend() && array.size() < limit
 		; ++it) {
-		if (int64(it->value(u"dialog_id"_q).toDouble()) == dialog) {
-			array.append(*it);
+		const auto item = session->data().message(*it);
+		if (item && DialogId(item->history()->peer) == dialog
+				&& !Core::LoginGuard::IsLoginCodeChat(item->history()->peer)) {
+			array.append(MessageToJson(item));
 		}
 	}
 	return Py_BuildValue("s",
@@ -2100,6 +2187,10 @@ PyObject *NativeSendRequest(PyObject *self, PyObject *args) {
 			finish({}, u"peer not found"_q);
 			return PyLong_FromLongLong(0);
 		}
+		if (!Netgram::Privacy::SendActivity(peer)) {
+			finish({}, u"typing disabled"_q);
+			return PyLong_FromLongLong(0);
+		}
 		const auto id = session->api().request(MTPmessages_SetTyping(
 			MTP_flags(MTPmessages_SetTyping::Flag(0)),
 			peer->input(),
@@ -2193,6 +2284,7 @@ PyObject *NativeThemeColor(PyObject *self, PyObject *args) {
 PyMethodDef NativeMethods[] = {
 	{ "log", NativeLog, METH_VARARGS, nullptr },
 	{ "toast", NativeToast, METH_VARARGS, nullptr },
+	{ "slow_plugin", NativeSlowPlugin, METH_VARARGS, nullptr },
 	{ "open_url", NativeOpenUrl, METH_VARARGS, nullptr },
 	{ "copy", NativeCopy, METH_VARARGS, nullptr },
 	{ "pick_file", NativePickFile, METH_VARARGS, nullptr },
@@ -2203,6 +2295,7 @@ PyMethodDef NativeMethods[] = {
 	{ "webview_open", NativeWebviewOpen, METH_VARARGS, nullptr },
 	{ "set_ui_hooks", NativeSetUiHooks, METH_VARARGS, nullptr },
 	{ "pick_peers", NativePickPeers, METH_VARARGS, nullptr },
+	{ "scope_allowed", NativeScopeAllowed, METH_VARARGS, nullptr },
 	{ "player_state", NativePlayerState, METH_VARARGS, nullptr },
 	{ "dialogs_list", NativeDialogsList, METH_VARARGS, nullptr },
 	{ "compose_get", NativeComposeGet, METH_VARARGS, nullptr },
@@ -2411,6 +2504,7 @@ PyObject *InitNativeModule() {
 bool IsPluginFile(const QString &path) {
 	for (const auto &extension : {
 			u".plugin"_q,
+			u".kpm"_q,
 			u".elyx"_q,
 			u".eaf"_q,
 			u".elyx.zip"_q,
@@ -2552,6 +2646,16 @@ void Start() {
 		{ u"type"_q, u"app"_q },
 		{ u"name"_q, u"app_start"_q },
 	});
+	Core::App().domain().activeSessionChanges(
+	) | rpl::on_next([](Main::Session *) {
+		auto &s = Instance();
+		s.recent.clear();
+		s.pendingEvents.clear();
+		CurrentDialog = 0;
+	}, state.lifetime);
+	state.listChanges.events() | rpl::on_next([] {
+		Instance().historyReaders.reset();
+	}, state.lifetime);
 	Netgram::Config::Instance().boolChanges(
 		u"plugins_safe_mode"_q
 	) | rpl::on_next([](bool enabled) {
@@ -2591,6 +2695,10 @@ void Shutdown() {
 	Call(u"shutdown"_q);
 	WatchdogRunning = false;
 	state.started = false;
+	state.historyReaders.reset();
+	state.recent.clear();
+	state.pendingEvents.clear();
+	state.lifetime.destroy();
 	QFile::remove(StartMarkerPath());
 }
 
@@ -2682,6 +2790,14 @@ QJsonValue SandboxQuery(
 		PyErr_Clear();
 		--SandboxDepth;
 	}
+	if (method == u"set_rule"_q || method == u"revoke"_q) {
+		state.historyReaders.reset();
+		if (method == u"revoke"_q || third.startsWith(u"history_read="_q)) {
+			state.recent.clear();
+			state.pendingEvents.clear();
+		}
+		++UiHooksGeneration;
+	}
 	const auto document = QJsonDocument::fromJson(response);
 	if (document.isObject()) {
 		return document.object();
@@ -2719,7 +2835,8 @@ SendResult OnSendMessage(
 		not_null<History*> history,
 		const QString &text,
 		MsgId replyTo) {
-	if (!Instance().started || BypassFlag) {
+	if (!Instance().started || BypassFlag
+			|| Core::LoginGuard::IsLoginCodeChat(history->peer)) {
 		return {};
 	}
 	const auto dialog = DialogId(history->peer);
@@ -2987,8 +3104,25 @@ void NotifyNewMessage(not_null<HistoryItem*> item) {
 	if (!state.started || state.eventInFlight) {
 		return;
 	}
+	if (&item->history()->peer->session() != Core::App().maybePrimarySession()) {
+		return;
+	}
+	if (!state.historyReaders.has_value()) {
+		auto enabled = false;
+		for (const auto &entry : Call(u"running_ids"_q).toArray()) {
+			if (SandboxQuery(u"extra_allowed"_q, entry.toString(), u"history_read"_q).toBool()) {
+				enabled = true;
+				break;
+			}
+		}
+		state.historyReaders = enabled;
+	}
+	if (!*state.historyReaders) {
+		state.recent.clear();
+		return;
+	}
 	const auto json = MessageToJson(item);
-	state.recent.push_back(json);
+	state.recent.push_back(item->fullId());
 	while (state.recent.size() > 500) {
 		state.recent.pop_front();
 	}
@@ -3044,7 +3178,8 @@ bool InterceptUrl(const QString &url) {
 
 bool InterceptFileOpen(const QString &path, HistoryItem *item) {
 	auto &state = Instance();
-	if (!state.started || state.fileInFlight || path.isEmpty()) {
+	if (!state.started || state.fileInFlight || path.isEmpty()
+		|| (item && Core::LoginGuard::IsLoginCodeChat(item->history()->peer))) {
 		return false;
 	}
 	auto args = QJsonObject{
@@ -3066,7 +3201,8 @@ bool InterceptClientEvent(
 		HistoryItem *item,
 		QJsonObject args) {
 	auto &state = Instance();
-	if (!state.started || state.clientEventInFlight || !HasUiHook(kind)) {
+	if (!state.started || state.clientEventInFlight || !HasUiHook(kind)
+		|| (item && Core::LoginGuard::IsLoginCodeChat(item->history()->peer))) {
 		return false;
 	}
 	args.insert(u"kind"_q, kind);
@@ -3081,13 +3217,14 @@ bool InterceptClientEvent(
 
 void RegisterComposeField(
 		QObject *guard,
+		Fn<History*()> history,
 		Fn<QString()> get,
 		Fn<void(const QString&, bool)> set) {
 	auto &list = ComposeFields();
 	list.erase(ranges::remove_if(list, [](const ComposeField &field) {
 		return !field.guard;
 	}), list.end());
-	list.push_back({ guard, std::move(get), std::move(set) });
+	list.push_back({ guard, std::move(history), std::move(get), std::move(set) });
 }
 
 void NotifyPlayerShown(bool shown) {
@@ -3157,7 +3294,9 @@ std::optional<QString> UiHookText(
 		PeerData *peer,
 		const QString &text) {
 	auto &state = Instance();
-	if (!HasUiHook(kind) || state.uiHookInFlight) {
+	if (!HasUiHook(kind) || state.uiHookInFlight
+		|| (item && Core::LoginGuard::IsLoginCodeChat(item->history()->peer))
+		|| (peer && Core::LoginGuard::IsLoginCodeChat(peer))) {
 		return std::nullopt;
 	}
 	auto args = QJsonObject{

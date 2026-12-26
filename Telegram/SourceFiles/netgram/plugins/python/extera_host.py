@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import threading
+import time
 import traceback
 import uuid
 
@@ -44,8 +45,26 @@ _sbx_pop = getattr(_extera, "sbx_pop", None)
 _sbx_owner = getattr(_extera, "sbx_owner", None)
 
 
+def _record_latency(plugin_id, elapsed, now):
+    record = _records.get(plugin_id)
+    if record is None or elapsed < 0.15:
+        return
+    if now - record.slow_window >= 60:
+        record.slow_window, record.slow_calls = now, 0
+    record.slow_calls += 1
+    if record.slow_ms or elapsed >= 0.8 or record.slow_calls >= 3:
+        first = not record.slow_ms
+        record.slow_ms = max(record.slow_ms, round(1000 * elapsed))
+        if first:
+            notify = getattr(_extera, "slow_plugin", None)
+            if notify:
+                notify(record.id, record.slow_ms)
+
+
 @contextlib.contextmanager
 def _plugin_context(plugin_id):
+    watch = not _plugin_stack and threading.current_thread() is threading.main_thread()
+    start = time.perf_counter() if watch else None
     _plugin_stack.append(plugin_id)
     token = None
     if _sbx_push is not None and plugin_id:
@@ -56,6 +75,9 @@ def _plugin_context(plugin_id):
         if token is not None and _sbx_pop is not None:
             _sbx_pop(token)
         _plugin_stack.pop()
+        if watch:
+            now = time.perf_counter()
+            _record_latency(plugin_id, now - start, now)
 
 
 def owner_now():
@@ -104,13 +126,11 @@ def import_settings(plugin_id, data, reload_settings=True):
     record = _records.get(plugin_id)
     instance = record.instance if record else None
     if instance is not None:
-        _plugin_context(plugin_id).__enter__()
         try:
-            instance.import_settings(data or {}, reload_settings)
+            with _plugin_context(plugin_id):
+                instance.import_settings(data or {}, reload_settings)
         except Exception:
             log(f"[{plugin_id}] import_settings failed:\n{traceback.format_exc(limit=4)}")
-        finally:
-            _plugin_stack.pop()
     else:
         import plugin_settings
         plugin_settings.invalidate(plugin_id)
@@ -202,6 +222,8 @@ class Record:
         self.library = False
         self.installing = False
         self.requirements_done = False
+        self.slow_ms = self.slow_calls = 0
+        self.slow_window = 0.0
         self.elyx = meta.get("format") == "elyx"
 
     def info(self):
@@ -214,6 +236,7 @@ class Record:
             "version": self.meta.get("version", ""),
             "icon": self.meta.get("icon") or "",
             "enabled": enabled,
+            "slow_ms": self.slow_ms,
             "safe_mode": _safe_mode,
             "trusted": is_trusted_file(self.path),
             "obfuscated": bool((self.capabilities or {}).get("obfuscation")),
@@ -285,6 +308,13 @@ def _set_enabled_state(plugin_id, enabled):
     _save_state(state)
 
 
+class _InstalledSource(importlib.machinery.SourceFileLoader):
+    def get_code(self, fullname):
+        # Plugin updates can have identical size and timestamp. Always load verified source.
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
 class _PluginModuleFinder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if path is not None or fullname in sys.modules:
@@ -294,7 +324,7 @@ class _PluginModuleFinder(importlib.abc.MetaPathFinder):
             return None
         import exd_runtime
         loader = exd_runtime.PluginLoader(
-            importlib.machinery.SourceFileLoader(fullname, record.path), record.id)
+            _InstalledSource(fullname, record.path), record.id)
         return importlib.util.spec_from_file_location(
             fullname, record.path, loader=loader)
 
@@ -551,6 +581,17 @@ def load_all():
             log(f"bad plugin file {name}: {e}")
             continue
         record = Record(path, meta)
+        previous = _records.get(record.id)
+        if previous is not None:
+            def priority(filename):
+                stem = os.path.splitext(os.path.basename(filename))[0]
+                try:
+                    modified = os.stat(filename).st_mtime_ns
+                except OSError:
+                    modified = 0
+                return (stem == record.id, modified)
+            if priority(previous.path) >= priority(path):
+                continue
         _records[record.id] = record
     _install_plugin_importer()
     for record in list(_records.values()):
@@ -605,7 +646,7 @@ def _send_hook(args):
     modified = False
     for plugin_id, _ in ordered:
         record = _records.get(plugin_id)
-        if not record or not record.instance:
+        if not record or not record.instance or not _permits(plugin_id, "messages.outgoing"):
             continue
         try:
             with client_utils.hook_scope(args.get("account", 0)):
@@ -781,6 +822,8 @@ def _menu_list(args):
         menu_type = str(getattr(data.menu_type, "value", data.menu_type))
         if menu_type.upper() != wanted:
             continue
+        if wanted == "MESSAGE_CONTEXT_MENU" and not _permits(plugin_id, "messages.read"):
+            continue
         if callable(data.text):
             with _plugin_context(plugin_id):
                 text = data.text()
@@ -804,6 +847,9 @@ def _menu_click(args):
     if not record or not record.instance:
         return False
     context = dict(args.get("context") or {})
+    if any(key in context for key in ("message_id", "message", "message_text")):
+        if not _permits(plugin_id, "messages.read"):
+            return False
     context.setdefault("account", 0)
     context.setdefault("dialog_id", context.get("peer"))
     try:
@@ -853,6 +899,41 @@ def _matching_request_plugins(name):
 _screen_state = {"chat": 0}
 
 
+def _permits(plugin_id, *scopes):
+    if not plugin_id:
+        return False
+    import netgram_api
+    with _plugin_context(plugin_id):
+        return all(netgram_api.allowed(scope) for scope in scopes)
+
+
+def _hook_scopes(kind):
+    if kind == "media":
+        return ("media.filter", "messages.read")
+    if kind in {"message_text", "copy_text", "dialog_preview", "member_tag"}:
+        return ("ui.filter", "messages.read")
+    return ("ui.filter",)
+
+
+_EVENT_SCOPES = {
+    "incoming": ("messages.read",),
+    "reply": ("messages.read",),
+    "message_menu": ("messages.read",),
+    "select_message": ("messages.read",),
+    "transcribe": ("messages.read",),
+    "send_reaction": ("messages.read",),
+    "notification": ("messages.read",),
+    "file_open": ("files.events", "messages.read"),
+    "send_media": ("files.events", "composer.read"),
+    "player_title": ("player.read",),
+    "player_next": ("player.control",),
+    "player_prev": ("player.control",),
+    "player_stop": ("player.control",),
+    "play_message": ("messages.read", "player.read", "player.control"),
+    "player_playlist": ("messages.read", "player.read", "player.control"),
+}
+
+
 def _run_virtual(kind, this, name, args=(), original=None, account=0, records=None):
     import client_utils
     import exd_xposed
@@ -862,7 +943,14 @@ def _run_virtual(kind, this, name, args=(), original=None, account=0, records=No
     for record in records if records is not None else list(_records.values()):
         if not record.instance:
             continue
-        for handler in list(record.instance.__dict__.get("_exd_virtual_" + kind) or ()):
+        handlers = record.instance.__dict__.get("_exd_virtual_" + kind)
+        if not handlers:
+            continue
+        if kind in base._UI_KINDS and not _permits(record.id, *_hook_scopes(base._UI_KINDS[kind])):
+            continue
+        if kind in _EVENT_SCOPES and not _permits(record.id, *_EVENT_SCOPES[kind]):
+            continue
+        for handler in list(handlers):
             entries.append({"plugin": record.id, "handler": handler,
                             "priority": getattr(handler, "priority", 50) if isinstance(
                                 getattr(handler, "priority", 50), int) else 50})
@@ -893,6 +981,7 @@ def sync_ui_hooks(exclude=None):
     for record in list(_records.values()):
         if not record.instance or record.id == exclude:
             continue
+        kinds.update(record.instance.__dict__.get("_netgram_display", {}))
         for kind, target in base._HOST_KINDS.items():
             if record.instance.__dict__.get("_exd_virtual_" + kind):
                 kinds.add(target)
@@ -963,6 +1052,34 @@ class _ChatMessageCell:
 
 
 def _ui_hook(args):
+    kind = str(args.get("kind") or "")
+    original = str(args.get("text") or "")
+    value = _legacy_ui_hook(args)
+    if not isinstance(value, str):
+        value = original
+    for record in list(_records.values()):
+        if not record.instance:
+            continue
+        callback = record.instance.__dict__.get("_netgram_display", {}).get(kind)
+        if callback is None or not _permits(record.id, *_hook_scopes(kind)):
+            continue
+        message = args.get("message") or {}
+        context = {"dialog_id": int(args.get("dialog_id") or message.get("dialog_id") or 0),
+                   "message_id": int(message.get("id") or 0), "field": kind}
+        try:
+            with _plugin_context(record.id):
+                changed = callback(value, context)
+                if kind == "media":
+                    if changed is False:
+                        return "hide"
+                elif type(changed) is str and len(changed) <= 32768 and "\x00" not in changed:
+                    value = changed
+        except Exception:
+            log(f"[{record.id}] display filter failed for {kind}")
+    return value if value != original else None
+
+
+def _legacy_ui_hook(args):
     import exd_java
     kind = str(args.get("kind") or "")
     text = str(args.get("text") or "")
@@ -1102,12 +1219,13 @@ def _client_event(args):
                              False, True, tgnet_bridge.ChatActivity(dialog_id) if dialog_id else None, None])[1]
     if kind == "notification":
         controller = _controller("NotificationsController", int(args.get("account") or 0))
+        previous = getattr(controller, "pushMessages", None)
         try:
             controller.pushMessages = exd_java.ArrayList([message] if message is not None else [])
-        except Exception:
-            pass
-        return _run_virtual("notification", controller, "NotificationsController.showOrUpdateNotification",
-                            [False])[1]
+            return _run_virtual("notification", controller, "NotificationsController.showOrUpdateNotification",
+                                [False])[1]
+        finally:
+            controller.pushMessages = previous
     if kind == "send_media":
         import exd_java_more2
         entries = []
@@ -1307,7 +1425,7 @@ def _event(args):
             if not record.instance:
                 continue
             method = type(record.instance).on_update_hook
-            if method is base.BasePlugin.on_update_hook:
+            if method is base.BasePlugin.on_update_hook or not _permits(record.id, "messages.read"):
                 continue
             try:
                 with client_utils.hook_scope(account):
@@ -1323,7 +1441,7 @@ def _event(args):
             if not record.instance:
                 continue
             method = type(record.instance).on_updates_hook
-            if method is base.BasePlugin.on_updates_hook:
+            if method is base.BasePlugin.on_updates_hook or not _permits(record.id, "messages.read"):
                 continue
             try:
                 with client_utils.hook_scope(account):
@@ -1356,6 +1474,8 @@ def _event(args):
         notification_id = int(args.get("id", 0))
         payload = args.get("args") or {}
         for delegate in list(_observers.get(notification_id, [])):
+            if not _permits(_delegate_owner(delegate), "messages.read"):
+                continue
             try:
                 with owner_scope(_delegate_owner(delegate)):
                     delegate.didReceivedNotification(notification_id, account, payload)
@@ -1468,26 +1588,42 @@ def _view_progress(args):
 
 
 def _install(args):
-    import shutil
     import tempfile
     import capability_scan
-    path = args["path"]
-    meta = read_metadata(path)
-    os.makedirs(PLUGINS_DIR, exist_ok=True)
     import exd_elyx
+    import metadata_parser
+    path = args["path"]
+    os.makedirs(PLUGINS_DIR, exist_ok=True)
     extension = exd_elyx.canonical_extension(path) if exd_elyx.is_elyx(path) else ".plugin"
-    target = os.path.join(PLUGINS_DIR, meta["id"] + extension)
-    old = _records.get(meta["id"])
-    enabled = is_enabled(meta["id"]) if old else True
-    if os.path.abspath(path) != os.path.abspath(target):
-        with tempfile.NamedTemporaryFile(dir=PLUGINS_DIR, suffix=".tmp", delete=False) as output:
-            staged = output.name
-        try:
-            shutil.copyfile(path, staged)
-            os.replace(staged, target)
-        finally:
-            if os.path.exists(staged):
-                os.remove(staged)
+    expected = args.get("expected_sha256")
+    consent = args.get("consent_for_file") is True
+    if consent and (not expected or not args.get("expected_id")):
+        raise ValueError("File consent requires the inspected id and hash")
+    output = tempfile.NamedTemporaryFile(dir=PLUGINS_DIR, suffix=".tmp", delete=False)
+    staged = output.name
+    try:
+        with output, open(path, "rb") as source:
+            data = source.read(16 * 1024 * 1024 + 1)
+            if not data or len(data) > 16 * 1024 * 1024:
+                raise ValueError("Invalid plugin size")
+            output.write(data)
+        if expected is not None and (not expected or file_sha256(staged) != expected):
+            raise ValueError("Plugin changed after inspection")
+        meta = (metadata_parser._read_metadata_uncached(staged) if extension == ".plugin"
+                else exd_elyx.read_meta(staged))
+        if "expected_id" in args and meta["id"] != args["expected_id"]:
+            raise ValueError("Unexpected plugin id")
+        target = os.path.join(PLUGINS_DIR, meta["id"] + extension)
+        old = _records.get(meta["id"])
+        enabled = is_enabled(meta["id"]) if old else True
+        os.replace(staged, target)
+        _digests.pop(target, None)
+        if consent:
+            _add_trusted(expected)
+    finally:
+        if os.path.exists(staged):
+            os.remove(staged)
+    metadata_parser.invalidate(target)
     if old:
         _deactivate(old)
     for other in (".plugin", ".elyx", ".eaf"):
@@ -1619,6 +1755,8 @@ def _trust(args):
 
 
 def _is_trusted(args):
+    if "hash" in args:
+        return bool(args["hash"]) and args["hash"] in _trusted_hashes()
     return is_trusted_file(args["path"])
 
 
@@ -1758,6 +1896,7 @@ _METHODS = {
     "guard_preview": _guard_preview,
     "capability_lines": _capability_lines,
     "list": lambda args: [r.info() for r in _records.values()],
+    "running_ids": lambda args: [r.id for r in _records.values() if r.instance is not None],
     "send_hook": _send_hook,
     "settings": lambda args: _settings_items(args["id"]),
     "setting_changed": _setting_changed,

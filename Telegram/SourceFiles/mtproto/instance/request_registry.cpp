@@ -202,7 +202,6 @@ RequestRegistry::CancelledRequest RequestRegistry::cancel(
 	result.dcWithShift = queryDc(requestId);
 	auto unregistered = unregisterRequest(requestId);
 	result.request = unregistered.request;
-	result.msgId = result.request ? result.request.getMsgId() : 0;
 	result.dependentRequests = std::move(unregistered.dependentRequests);
 
 	QMutexLocker locker(&_parserMapLock);

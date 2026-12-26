@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/options.h"
 #include "core/ui_integration.h"
 #include "data/stickers/data_custom_emoji.h"
+#include "data/data_changes.h"
 #include "data/data_channel.h"
 #include "data/data_drafts.h"
 #include "data/data_folder.h"
@@ -943,6 +944,13 @@ void PaintRow(
 				? &st::dialogsVerifiedIconBgOver
 				: &st::dialogsVerifiedIconBg),
 			.customEmojiRepaint = customEmojiRepaint,
+			.emojiStatusRepaint = (history && !fakeRow)
+				? Fn<void()>([=] {
+					entry->session().changes().entryUpdated(
+						entry,
+						Data::EntryUpdate::Flag::BadgeRepaint);
+				})
+				: Fn<void()>(),
 			.now = context.now,
 			.paused = context.paused,
 			.spam = (history && history->peer->isSpamMarked()),

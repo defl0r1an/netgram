@@ -4,6 +4,7 @@
 // but be respectful and credit the original author.
 //
 // Copyright @Radolyn, 2026
+#include "netgram/chat_privacy.h"
 #include "ayu/ui/context_menu/context_menu.h"
 
 #include "apiwrap.h"
@@ -259,7 +260,7 @@ void AddAyuGramActions(PeerData *peerData,
 	const auto user = peerData->asUser();
 	const auto showFilters = settings.filtersEnabled()
 		&& (!user || user->isBot());
-	const auto saveDeletedMessages = settings.saveDeletedMessages();
+	const auto saveDeletedMessages = Netgram::Privacy::SaveDeleted(peerData);
 	if (!showFilters && !saveDeletedMessages) {
 		return;
 	}
@@ -912,8 +913,7 @@ void AddReadUntilAction(not_null<Ui::PopupMenu*> menu, HistoryItem *item) {
 		return;
 	}
 
-	const auto &ghost = AyuSettings::ghost(&readItem->history()->session());
-	if (ghost.sendReadMessages()) {
+	if (Netgram::Privacy::SendRead(readItem->history()->peer)) {
 		return;
 	}
 

@@ -6,6 +6,8 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/edit_caption_box.h"
+#include "history/view/controls/history_view_characters_limit.h"
+#include "ayu/ayu_settings.h"
 
 #include "api/api_editing.h"
 #include "api/api_text_entities.h"
@@ -28,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/stickers/data_stickers.h"
 #include "data/data_document.h"
 #include "data/data_photo_media.h"
+#include "data/data_peer_values.h"
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
 #include "editor/video/video_editor_layer.h"
@@ -703,6 +706,24 @@ void EditCaptionBox::setInitialText() {
 	cursor.movePosition(QTextCursor::End);
 	_field->setTextCursor(cursor);
 
+	const auto counter = Ui::CreateChild<HistoryView::Controls::CharactersLimitLabel>(
+		this,
+		_emojiToggle.get(),
+		style::al_top);
+	const auto session = &_controller->session();
+	rpl::merge(
+		_field->changes(),
+		AyuSettings::getInstance().showCharacterCounterValue() | rpl::to_empty,
+		Data::AmPremiumValue(session) | rpl::to_empty
+	) | rpl::on_next([=] {
+		const auto count = Ui::ComputeFieldCharacterCount(_field);
+		const auto remove = count
+			- Data::PremiumLimits(session).captionLengthCurrent();
+		counter->setLeft(remove > 0 ? remove : -count);
+		counter->setVisible((remove > 0)
+			|| (count && AyuSettings::getInstance().showCharacterCounter()));
+	}, _field->lifetime());
+
 	_checkChangedTimer.setCallback([=] {
 		if (_field->getTextWithAppliedMarkdown() == _initialText
 			&& _preparedList.files.empty()) {
@@ -1286,7 +1307,7 @@ void EditCaptionBox::setInnerFocus() {
 bool EditCaptionBox::validateLength(const QString &text) const {
 	const auto session = &_controller->session();
 	const auto limit = Data::PremiumLimits(session).captionLengthCurrent();
-	const auto remove = int(text.size()) - limit;
+	const auto remove = Ui::ComputeRealUnicodeCharactersCount(text) - limit;
 	if (remove <= 0) {
 		return true;
 	}

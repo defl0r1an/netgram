@@ -17,8 +17,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/runtime/runtime_environment.h"
 #include "mtproto/session/session_state.h"
 #include "base/unixtime.h"
-#include "core/application.h"
-#include "platform/platform_integration.h"
 #include "test/test_l10n_seams.h"
 
 namespace MTP {
@@ -280,9 +278,9 @@ Session::Session(
 	refreshOptions();
 	watchDcKeyChanges();
 	watchDcOptionsChanges();
-	if (!_instance->isKeysDestroyer()) {
-		Core::App().platformIntegration().connectionCheckRequests(
-		) | rpl::on_next([=] {
+	const auto &app = _delegate->runtimeEnvironment().app();
+	if (!_delegate->isKeysDestroyer() && app.watchConnectionChecks) {
+		app.watchConnectionChecks([=] {
 			if (const auto captured = _private) {
 				InvokeQueued(captured, [captured] {
 					captured->checkConnection();

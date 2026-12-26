@@ -17,6 +17,7 @@
 #include "ayu/ui/settings/settings_main.h"
 #include "inline_bots/bot_attach_web_view.h"
 #include "main/main_session.h"
+#include "netgram/appearance.h"
 #include "settings/settings_builder.h"
 #include "settings/settings_common.h"
 #include "styles/style_ayu_icons.h"
@@ -196,6 +197,13 @@ void BuildAppearance(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	auto *settings = &AyuSettings::getInstance();
 
 	builder.addSubsectionTitle(tr::ayu_CategoryAppearance());
+
+	ayu.addSettingToggle({
+		.id = u"ayu/showCharacterCounter"_q,
+		.title = tr::lng_netgram_counter_enabled(),
+		.getter = &AyuSettings::showCharacterCounter,
+		.setter = &AyuSettings::setShowCharacterCounter,
+	});
 
 	ayu.addSettingToggle({
 		.id = u"ayu/materialSwitches"_q,
@@ -391,6 +399,7 @@ const auto kMeta = BuildHelper({
 
 	builder.addSkip();
 	BuildAppIcon(builder, ayu);
+	Netgram::Appearance::Build(builder);
 	BuildAvatarCorners(builder, ayu);
 	BuildAppearance(builder, ayu);
 	BuildChatFolders(builder, ayu);

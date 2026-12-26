@@ -156,6 +156,9 @@ GlobalMediaResult ParseGlobalMediaResult(
 			"no channel was passed! (ParseSearchResult)"));
 	}, [](const auto &) {});
 
+	if (!messages) {
+		return result;
+	}
 	const auto addType = NewMessageType::Existing;
 	result.messageIds.reserve(messages->size());
 	for (const auto &message : *messages) {

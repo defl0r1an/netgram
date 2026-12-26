@@ -560,6 +560,21 @@ class BasePlugin:
             self.__dict__[name] = value
         return value
 
+    def add_display_filter(self, field: str, callback: Callable):
+        """Filter local presentation only. Return None to preserve the value."""
+        import netgram_api
+        if field not in netgram_api.TEXT_FIELDS and field != "media":
+            raise ValueError("Unknown desktop field")
+        if not callable(callback):
+            raise TypeError("Expected callback")
+        hooks = self._extera_state("_netgram_display", dict)
+        hooks[field] = callback
+        _host.sync_ui_hooks()
+
+    def remove_display_filter(self, field: str):
+        self.__dict__.get("_netgram_display", {}).pop(field, None)
+        _host.sync_ui_hooks()
+
     def _extera_attach(self, plugin_id: str):
         self._extera_plugin_id = plugin_id
         self.id = plugin_id
@@ -1006,6 +1021,7 @@ class BasePlugin:
             pass
         for kind in set(_VIRTUAL_HOOKS.values()):
             self.__dict__.pop("_exd_virtual_" + kind, None)
+        self.__dict__.pop("_netgram_display", None)
         self.__dict__.pop("_exd_virtual_ids", None)
         self.__dict__.pop("_exd_hook_index", None)
         _host.sync_ui_hooks(exclude=self._extera_plugin_id)

@@ -360,7 +360,8 @@ private:
 
 	Ui::PeerUserpicView _userpicView;
 	InMemoryKey _userpicUniqueKey;
-	uint8 _userpicAyuState = 0xFF;
+	Ui::ProfileUserpics::Key _profilePhotoKey;
+	int _emptyPhotoPalette = -1;
 	QImage _cachedUserpic;
 	Ui::CommunityUserpicEffect _communityUserpicEffect;
 	bool _communityEffect = false;

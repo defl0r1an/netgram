@@ -16,13 +16,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item.h"
 #include "info/media/info_media_list_widget.h"
 #include "info/saved/info_saved_music_widget.h"
+#include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "media/player/media_player_instance.h"
+#include "media/player/media_player_music_search.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/widgets/shadow.h"
 #include "ui/cached_round_corners.h"
 #include "ui/ui_utility.h"
 
+#include "styles/style_boxes.h"
 #include "styles/style_info.h"
 #include "styles/style_media_player.h"
 #include "styles/style_overview.h"
@@ -45,8 +49,14 @@ Panel::Panel(
 , AbstractController(window)
 , _showTimer([=] { startShow(); })
 , _hideTimer([=] { startHideChecked(); })
-, _scroll(this, st::mediaPlayerScroll) {
+, _scroll(this, st::mediaPlayerScroll)
+, _search(this, tr::lng_netgram_music_search(), st::musicAttachShowAllButton) {
 	hide();
+	_search->resizeToWidth(st::mediaPlayerPanelWidth);
+	_search->setClickedCallback([=] {
+		hideIgnoringEnterEvents();
+		ShowMusicSearch(window);
+	});
 	updateSize();
 }
 
@@ -65,7 +75,10 @@ void Panel::resizeEvent(QResizeEvent *e) {
 void Panel::listHeightUpdated(int newHeight) {
 	if (newHeight > emptyInnerHeight()) {
 		updateSize();
-	} else {
+		if (_showRequested && isHidden() && !_showTimer.isActive()) {
+			_showTimer.callOnce(0);
+		}
+	} else if (!_showRequested || !isHidden()) {
 		_hideTimer.callOnce(0);
 	}
 }
@@ -78,11 +91,7 @@ bool Panel::contentTooSmall() const {
 }
 
 int Panel::emptyInnerHeight() const {
-	return st::infoMediaMargin.top()
-		+ st::overviewFileLayout.songPadding.top()
-		+ st::overviewFileLayout.songThumbSize
-		+ st::overviewFileLayout.songPadding.bottom()
-		+ st::infoMediaMargin.bottom();
+	return st::infoMediaMargin.top() + st::infoMediaMargin.bottom();
 }
 
 bool Panel::preventAutoHide() const {
@@ -100,6 +109,7 @@ void Panel::updateControlsGeometry() {
 		0);
 	if (scrollHeight > 0) {
 		_scroll->setGeometryToRight(contentRight(), scrollTop, width, scrollHeight);
+		_search->moveToLeft(contentLeft(), scrollTop + scrollHeight);
 	}
 	if (const auto widget = static_cast<RpWidget*>(_scroll->widget())) {
 		widget->resizeToWidth(width);
@@ -130,7 +140,7 @@ void Panel::updateSize() {
 	auto scrollVisible = (listHeight > 0);
 	auto scrollHeight = scrollVisible
 		? (std::min(listHeight, st::mediaPlayerListHeightMax)
-			+ st::mediaPlayerListMarginBottom)
+			+ scrollMarginBottom())
 		: 0;
 	height += scrollHeight + contentBottom();
 	resize(width, height);
@@ -196,6 +206,7 @@ void Panel::leaveEventHook(QEvent *e) {
 }
 
 void Panel::showFromOther() {
+	_showRequested = true;
 	_hideTimer.cancel();
 	if (_a_appearance.animating()) {
 		startShow();
@@ -205,6 +216,7 @@ void Panel::showFromOther() {
 }
 
 void Panel::hideFromOther() {
+	_showRequested = false;
 	_showTimer.cancel();
 	if (_a_appearance.animating()) {
 		startHide();
@@ -285,6 +297,10 @@ void Panel::refreshList() {
 		_listTopicRootId = MsgId();
 		_listSublistPeerId = PeerId();
 	}
+	if (!peer) {
+		_hideTimer.callOnce(0);
+		return;
+	}
 	if ((listPeer && !_listPeer) || (listMusicPeer && !_listMusicPeer)) {
 		_listPeer = listPeer;
 		_listMusicPeer = listMusicPeer;
@@ -350,13 +366,13 @@ void Panel::refreshList() {
 }
 
 void Panel::performDestroy() {
+	_refreshListLifetime.destroy();
 	if (!_scroll->widget()) return;
 
 	_scroll->takeWidget<QWidget>().destroy();
 	_listPeer = _listMusicPeer = _listMigratedPeer = nullptr;
 	_listTopicRootId = MsgId();
 	_listSublistPeerId = PeerId();
-	_refreshListLifetime.destroy();
 }
 
 Data::ForumTopic *Panel::listTopic() const {
@@ -395,9 +411,13 @@ Info::Section Panel::section() const {
 void Panel::startShow() {
 	ensureCreated();
 	if (contentTooSmall()) {
+		if (!_scroll->widget()) {
+			performDestroy();
+		}
 		return;
 	}
 
+	_showTimer.cancel();
 	if (isHidden()) {
 		scrollPlaylistToCurrentTrack();
 		show();
@@ -409,6 +429,8 @@ void Panel::startShow() {
 }
 
 void Panel::hideIgnoringEnterEvents() {
+	_showRequested = false;
+	_showTimer.cancel();
 	_ignoringEnterEvents = true;
 	if (isHidden()) {
 		hideFinished();
@@ -478,7 +500,7 @@ int Panel::contentBottom() const {
 }
 
 int Panel::scrollMarginBottom() const {
-	return 0;// st::mediaPlayerPanelMarginBottom;
+	return _search->height() + st::mediaPlayerListMarginBottom;
 }
 
 } // namespace Player

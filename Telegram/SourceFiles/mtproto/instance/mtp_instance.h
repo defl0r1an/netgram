@@ -85,8 +85,6 @@ public:
 	[[nodiscard]] RuntimeEnvironment &runtimeEnvironment() const;
 	[[nodiscard]] QString deviceModel() const;
 	[[nodiscard]] QString systemVersion() const;
-	[[nodiscard]] crl::time connectTimeoutHint(DcId dcId) const;
-	void setConnectTimeoutHint(DcId dcId, crl::time timeout);
 
 	[[nodiscard]] AuthKeysList getKeysForWrite() const;
 	void addKeysForDestroy(AuthKeysList &&keys);

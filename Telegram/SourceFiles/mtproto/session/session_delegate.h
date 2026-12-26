@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/dc_id.h"
 #include "rpl/producer.h"
 
+#include <crl/crl_time.h>
 #include <memory>
 
 namespace MTP {
@@ -36,6 +37,8 @@ public:
 	[[nodiscard]] virtual bool isKeysDestroyer() const = 0;
 	[[nodiscard]] virtual QString deviceModel() const = 0;
 	[[nodiscard]] virtual QString systemVersion() const = 0;
+	[[nodiscard]] virtual crl::time connectTimeoutHint(DcId dcId) const = 0;
+	virtual void setConnectTimeoutHint(DcId dcId, crl::time timeout) = 0;
 	[[nodiscard]] virtual rpl::producer<DcId> dcTemporaryKeyChanged() const = 0;
 	[[nodiscard]] virtual bool hasCallback(mtpRequestId requestId) const = 0;
 

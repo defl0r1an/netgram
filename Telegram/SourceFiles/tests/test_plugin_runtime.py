@@ -17,6 +17,7 @@ native.settings_changed = lambda *args: None
 native.get_selected_account = lambda: 0
 native.self_id = lambda: 123
 native.current_peer = lambda: 123
+native.scope_allowed = lambda key: key == "outgoing_filter"
 sys.modules['_extera'] = native
 import extera_host as host
 
@@ -63,7 +64,10 @@ class RuntimeTests(unittest.TestCase):
         self.call('install', path=str(self.path))
         self.assertEqual(self.call('send_hook', peer=123, text='hello')['text'], 'HELLO')
         self.assertEqual(self.call('send_hook', peer=123, text='cancel')['strategy'], 'cancel')
-        self.assertTrue(self.call('menu_list', type='message_context_menu'))
+        self.assertFalse(self.call("menu_list", type="message_context_menu"))
+        with mock.patch.object(native, "scope_allowed", side_effect=lambda key: key == "history_read"):
+            self.assertTrue(self.call("menu_list", type="message_context_menu"))
+        self.assertFalse(self.call("menu_list", type="message_context_menu"))
         self.call('set_enabled', id='test_echo', enabled=False)
         self.assertEqual(self.call('send_hook', peer=123, text='hello')['strategy'], 'default')
 
@@ -89,6 +93,168 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), original)
         self.assertFalse(list(target.parent.glob('*.tmp')))
         self.assertEqual(self.call('send_hook', peer=123, text='hello')['text'], 'HELLO')
+
+    def test_install_bound_to_inspected_bytes_and_id(self):
+        digest = host.file_sha256(str(self.path))
+        with self.subTest("unexpected id"):
+            response = json.loads(host.dispatch("install", json.dumps({
+                "path": str(self.path), "expected_id": "unrelated", "expected_sha256": digest})))
+            self.assertFalse(response["ok"])
+        self.path.write_text(PLUGIN + "\n# change", encoding="utf-8")
+        response = json.loads(host.dispatch("install", json.dumps({
+            "path": str(self.path), "expected_id": "test_echo", "expected_sha256": digest})))
+        self.assertFalse(response["ok"])
+        self.assertFalse(list((self.root / "plugins").glob("*")))
+        self.assertNotIn("test_echo", host._records)
+
+    def test_consent_is_bound_to_installed_file_without_global_switch(self):
+        self.call("unknown_sources", enabled=False)
+        self.call("safe_mode", enabled=True)
+        digest = host.file_sha256(self.path)
+        args = dict(path=str(self.path), consent_for_file=True,
+                    expected_id="test_echo", expected_sha256=digest)
+        rejected = json.loads(host.dispatch("install", json.dumps(dict(args, expected_id="other"))))
+        self.assertFalse(rejected["ok"])
+        self.assertFalse(self.call("is_trusted", hash=digest))
+        info = self.call("install", **args)
+        self.assertTrue(info["trusted"])
+        self.assertFalse(host._unknown_allowed)
+        self.assertFalse(info["loaded"])
+        self.path.write_text(PLUGIN + "\n# new version", encoding="utf-8")
+        self.assertFalse(self.call("is_trusted", path=str(self.path)))
+        self.assertFalse(json.loads(host.dispatch("install", json.dumps(args)))["ok"])
+        self.assertFalse(self.call("is_trusted", hash=host.file_sha256(self.path)))
+        self.assertFalse(host._unknown_allowed)
+
+    def test_desktop_filter_needs_permission_and_honors_revocation(self):
+        self.call("install", path=str(self.path))
+        plugin = host._records["test_echo"].instance
+        calls = []
+        def change(text, context):
+            calls.append(context["field"])
+            return "visible"
+        plugin.add_display_filter("dialog_preview", change)
+        plugin.add_display_filter("media", lambda kind, context: kind != "photo")
+        granted = set()
+        with mock.patch.object(native, "scope_allowed", side_effect=lambda k: k in granted, create=True):
+            def render(kind, text):
+                return self.call("ui_hook", kind=kind, text=text, dialog_id=1)
+            self.assertIsNone(render("dialog_preview", "text"))
+            granted.add("ui_filter")
+            self.assertIsNone(render("dialog_preview", "text"))
+            self.assertEqual(calls, [])
+            granted.add("history_read")
+            self.assertEqual(render("dialog_preview", "text"), "visible")
+            self.assertIsNone(render("media", "photo"))
+            granted.add("media_filter")
+            self.assertEqual(render("media", "photo"), "hide")
+            self.assertIsNone(render("media", "webpage"))
+            granted.clear()
+            self.assertIsNone(render("dialog_preview", "text"))
+            self.assertIsNone(render("media", "photo"))
+            self.assertEqual(calls, ["dialog_preview"])
+            plugin.remove_display_filter("dialog_preview")
+            with self.assertRaises(ValueError):
+                plugin.add_display_filter("unsupported_field", change)
+
+    def test_desktop_api_never_infers_permission_from_other_scopes(self):
+        import netgram_api as api
+        granted = {"player_read", "compose_read"}
+        with mock.patch.object(native, "scope_allowed", side_effect=lambda k: k in granted, create=True), \
+                mock.patch.object(native, "compose_get", return_value="draft", create=True), \
+                mock.patch.object(native, "player_state", return_value='{"title":"t"}', create=True), \
+                mock.patch.object(native, "player_action", create=True) as action, \
+                mock.patch.object(native, "compose_set", create=True) as write:
+            self.assertEqual(api.draft(), "draft")
+            self.assertEqual(api.player(), {"title": "t"})
+            self.assertEqual(api.folders(), [])
+            self.assertFalse(api.set_draft("new"))
+            self.assertFalse(api.playback("next"))
+            action.assert_not_called()
+            write.assert_not_called()
+            granted.clear()
+            granted.update(["compose_write", "player_control"])
+            self.assertIsNone(api.draft())
+            self.assertEqual(api.player(), {})
+            self.assertTrue(api.set_draft("new", append=True))
+            self.assertTrue(api.playback("seek", 0.4))
+            write.assert_called_once_with("new", 1)
+            action.assert_called_once_with("seek", 0.4)
+            with self.assertRaises(ValueError):
+                api.playback("seek", float("inf"))
+
+    def test_legacy_message_and_player_hooks_follow_permissions(self):
+        import exd_xposed
+        self.call("install", path=str(self.path))
+        plugin = host._records["test_echo"].instance
+        grants = set()
+        with mock.patch.object(native, "scope_allowed", side_effect=lambda key: key in grants), \
+                mock.patch.object(exd_xposed, "run") as handler:
+            for kind, scopes in host._EVENT_SCOPES.items():
+                with self.subTest(kind=kind):
+                    plugin.__dict__["_exd_virtual_" + kind] = [object()]
+                    grants.clear()
+                    for scope in scopes:
+                        handler.reset_mock()
+                        host._run_virtual(kind, None, "test")
+                        handler.assert_not_called()
+                        grants.add(__import__("netgram_api")._SCOPES[scope])
+                    host._run_virtual(kind, None, "test")
+                    handler.assert_called_once()
+                    grants.clear()
+                    handler.reset_mock()
+                    host._run_virtual(kind, None, "test")
+                    handler.assert_not_called()
+
+    def test_outgoing_filter_is_separate_from_draft_and_history(self):
+        self.call("install", path=str(self.path))
+        grants = {"compose_read", "compose_write", "history_read"}
+        with mock.patch.object(native, "scope_allowed", side_effect=lambda key: key in grants):
+            self.assertEqual(self.call("send_hook", peer=123, text="hello")["strategy"], "default")
+            grants.add("outgoing_filter")
+            self.assertEqual(self.call("send_hook", peer=123, text="hello")["text"], "HELLO")
+            grants.clear()
+            self.assertEqual(self.call("send_hook", peer=123, text="cancel")["strategy"], "default")
+
+    def test_open_attachment_and_message_menu_recheck_rights_on_click(self):
+        from file_utils import FilesController
+        self.call("install", path=str(self.path))
+        plugin = host._records["test_echo"].instance
+        handler = mock.Mock()
+        info = types.SimpleNamespace(whitelist_places=[], blacklist_places=[], on_click=handler)
+        entry = {"plugin": "test_echo", "info": info}
+        grants = {"file_events"}
+        with mock.patch.object(native, "scope_allowed", side_effect=lambda key: key in grants), \
+                mock.patch.dict(FilesController._registrations, {"example": entry}), \
+                mock.patch.dict(host._menu_items, {"menu": ("test_echo", object())}), \
+                mock.patch.object(plugin, "_extera_dispatch_menu_click") as clicked:
+            self.assertFalse(FilesController.dispatch("test.example"))
+            grants.add("history_read")
+            self.assertTrue(FilesController.dispatch("test.example"))
+            handler.assert_called_once()
+            grants.clear()
+            self.assertFalse(FilesController.dispatch("test.example"))
+            handler.assert_called_once()
+            self.assertFalse(host._menu_click({"id": "menu", "context": {"message_id": 1}}))
+            clicked.assert_not_called()
+
+    def test_slow_warning_is_bounded_and_resets(self):
+        self.call("install", path=str(self.path))
+        with mock.patch.object(native, "slow_plugin", create=True) as warning:
+            for now in (1, 2, 70, 71):
+                host._record_latency("test_echo", 0.2, now)
+            warning.assert_not_called()
+            host._record_latency("test_echo", 0.25, 72)
+            host._record_latency("test_echo", 1.25, 73)
+            warning.assert_called_once_with("test_echo", 250)
+            self.assertEqual(host._records["test_echo"].info()["slow_ms"], 1250)
+
+    def test_import_settings_balances_context(self):
+        self.call("install", path=str(self.path))
+        record = host._records["test_echo"]
+        with mock.patch.object(record.instance, "import_settings", side_effect=ValueError("test")):
+            host.import_settings("test_echo", {})
+        self.assertEqual(host._plugin_stack, [])
 
     def test_safe_mode_prevents_execution_and_reenable(self):
         self.call('safe_mode', enabled=True)

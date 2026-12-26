@@ -33,6 +33,8 @@ SessionSettings::SessionSettings()
 , _setupEmailState(Data::SetupEmailState::None) {
 }
 
+constexpr auto kNetgramRulesTag = qint32(0x4E475231);
+
 QByteArray SessionSettings::serialize() const {
 	const auto autoDownload = _autoDownload.serialize();
 	auto size = sizeof(qint32) // kVersionTag
@@ -114,6 +116,9 @@ QByteArray SessionSettings::serialize() const {
 		}
 	}
 
+	if (!_chatRules.empty()) {
+		size += 2 * sizeof(qint32) + _chatRules.size() * (sizeof(quint64) + sizeof(qint32));
+	}
 	auto result = QByteArray();
 	result.reserve(size);
 	{
@@ -225,6 +230,12 @@ QByteArray SessionSettings::serialize() const {
 			}
 		}
 		stream << qint32(accountNotificationsMuted());
+		if (!_chatRules.empty()) {
+			stream << kNetgramRulesTag << qint32(_chatRules.size());
+			for (const auto &[peer, rules] : _chatRules) {
+				stream << SerializePeerId(peer) << qint32(rules.pack());
+			}
+		}
 	}
 
 	Ensures(result.size() == size);
@@ -821,6 +832,26 @@ void SessionSettings::addFromSerialized(
 	if (!stream.atEnd()) {
 		stream >> accountNotificationsMuted;
 	}
+	auto chatRules = decltype(_chatRules)();
+	if (!stream.atEnd()) {
+		auto tag = qint32();
+		stream >> tag;
+		if (tag == kNetgramRulesTag) {
+			auto count = qint32();
+			stream >> count;
+			if (count < 0 || count > stream.device()->bytesAvailable() / 12) {
+				return;
+			}
+			for (auto i = 0; i < count; ++i) {
+				auto peer = quint64();
+				auto packed = qint32();
+				stream >> peer >> packed;
+				if (peer && packed > 0 && packed < 27) {
+					chatRules.emplace(DeserializePeerId(peer), Netgram::Privacy::ChatRules::unpack(packed));
+				}
+			}
+		}
+	}
 	if (stream.status() != QDataStream::Ok) {
 		LOG(("App Error: "
 			"Bad data for SessionSettings::addFromSerialized()"));
@@ -887,6 +918,7 @@ void SessionSettings::addFromSerialized(
 	_disableSharingBoxShowsCount = disableSharingBoxShowsCount;
 	_phoneNumberHidden = (phoneNumberHidden == 1);
 	_extraFavoriteReactions = std::move(extraFavoriteReactions);
+	_chatRules = std::move(chatRules);
 	_accountNotificationsMuted = (accountNotificationsMuted == 1);
 	_stashHintShowsCount = stashHintShowsCount;
 

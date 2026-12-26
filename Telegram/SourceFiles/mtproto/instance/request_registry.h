@@ -49,7 +49,6 @@ public:
 	struct CancelledRequest {
 		std::optional<ShiftedDcId> dcWithShift;
 		SerializedRequest request;
-		mtpMsgId msgId = 0;
 		std::vector<DependentRequest> dependentRequests;
 	};
 

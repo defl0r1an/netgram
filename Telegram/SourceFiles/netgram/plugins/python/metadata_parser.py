@@ -20,6 +20,15 @@ PERMISSION_UI = "ui"
 KNOWN_PERMISSIONS = (
     PERMISSION_UI,
     "messages.read",
+    "player.read",
+    "player.control",
+    "composer.read",
+    "composer.write",
+    "folders.read",
+    "ui.filter",
+    "media.filter",
+    "files.events",
+    "messages.outgoing",
     "messages.send",
     "network",
     "files",
@@ -124,49 +133,60 @@ def _validate_permissions(declared: Any) -> list:
     return out
 
 
-def _read_metadata_uncached(path: str) -> Dict[str, Any]:
-    constants = _extract_constants(path)
-    plugin_id = _validate_plugin_id(constants.get("__id__"))
-    name = constants.get("__name__")
-    if name is not None and (not isinstance(name, str) or not name.strip()):
-        name = plugin_id
-    version = constants.get("__version__", "1.0")
-    if not isinstance(version, str):
-        version = str(version)
-    app_version: Optional[str] = constants.get("__app_version__")
-    min_version = constants.get("__min_version__")
+def manifest_fields(info: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize declarations for both text and archive readers. No access is granted here."""
+    app_version: Optional[str] = info.get("app_version")
+    min_version = info.get("min_version")
     if app_version is None and min_version is not None:
         app_version = f">={min_version}"
-    requirements = constants.get("__requirements__") or []
+    requirements = info.get("requirements") or []
     if isinstance(requirements, str):
         requirements = _split_bare(requirements)
     if not isinstance(requirements, (list, tuple)) \
             or not all(isinstance(item, str) for item in requirements):
         requirements = []
-    declared_permissions = "__permissions__" in constants
+    declared_permissions = "permissions" in info
     permissions = []
     if declared_permissions:
         try:
-            permissions = _validate_permissions(constants.get("__permissions__") or [])
+            permissions = _validate_permissions(info.get("permissions") or [])
         except PluginMetadataError:
             permissions = []
+    platform = info.get("desktop_os") or ""
+    if isinstance(platform, (list, tuple)):
+        platform = ",".join(str(item) for item in platform)
     return {
-        "id": plugin_id,
-        "name": name if name else plugin_id,
-        "description": constants.get("__description__") or "",
-        "author": constants.get("__author__") or "",
-        "version": version,
-        "icon": constants.get("__icon__"),
         "app_version": app_version,
-        "sdk_version": constants.get("__sdk_version__"),
-        "beta": bool(constants.get("__beta__", False)),
+        "sdk_version": info.get("sdk_version"),
+        "beta": bool(info.get("beta", False)),
         "requirements": list(requirements),
         "permissions": permissions,
         "permissions_declared": declared_permissions,
-        "desktop": bool(constants.get("__desktop__", False)),
-        "ported_from": str(constants.get("__ported_from__") or ""),
-        "desktop_os": str(constants.get("__desktop_os__") or ""),
+        "desktop": bool(info.get("desktop", False)),
+        "ported_from": str(info.get("ported_from") or ""),
+        "desktop_os": str(platform),
     }
+
+
+def _read_metadata_uncached(path: str) -> Dict[str, Any]:
+    info = {key[2:-2]: value for key, value in _extract_constants(path).items()}
+    plugin_id = _validate_plugin_id(info.get("id"))
+    name = info.get("name")
+    if not isinstance(name, str) or not name.strip():
+        name = plugin_id
+    return {
+        "id": plugin_id,
+        "name": name,
+        "description": info.get("description") or "",
+        "author": info.get("author") or "",
+        "version": str(info.get("version", "1.0")),
+        "icon": info.get("icon"),
+        **manifest_fields(info),
+    }
+
+
+def invalidate(path: str) -> None:
+    _metadata_cache.pop(path, None)
 
 
 def read_metadata(path: str) -> Dict[str, Any]:

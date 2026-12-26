@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "mainwindow.h"
 #include "ui/effects/emoji_fly_animation.h"
+#include "history/view/controls/history_view_characters_limit.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/shadow.h"
 #include "ui/abstract_button.h"
@@ -446,6 +447,7 @@ void EditForumTopicBox(
 				: tr::lng_forum_topic_title()),
 			topic ? topic->title() : QString()),
 		st::editTopicTitleMargin);
+	HistoryView::Controls::InstallTextCounter(title);
 	box->setFocusCallback([=] {
 		title->setFocusFast();
 	});

@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "netgram/chat_privacy.h"
 #include "data/data_replies_list.h"
 
 #include "apiwrap.h"
@@ -940,6 +941,17 @@ void RepliesList::readTill(MsgId tillId) {
 	readTill(tillId, _history->owner().message(_history->peer->id, tillId));
 }
 
+void RepliesList::readTillLocally(MsgId tillId) {
+	// A pending timer (also flushed by the destructor) reads the current
+	// marker at dispatch time. Never let it pick up the local marker.
+	_readRequestTimer.cancel();
+	setInboxReadTill(std::max(inboxReadTillId(), tillId), 0);
+	if (const auto topic = _history->peer->forumTopicFor(_rootId)) {
+		Core::App().notifications().clearIncomingFromTopic(topic);
+		topic->updateChatListEntry();
+	}
+}
+
 void RepliesList::readTill(
 		MsgId tillId,
 		HistoryItem *tillIdItem) {
@@ -987,8 +999,7 @@ void RepliesList::sendReadTillRequest() {
 	const auto api = &_history->session().api();
 	api->request(base::take(_readRequestId)).cancel();
 
-	const auto &ghost = AyuSettings::ghost(&_history->session());
-	if (!ghost.sendReadMessages()) {
+	if (!Netgram::Privacy::SendRead(_history->peer)) {
 		return;
 	}
 

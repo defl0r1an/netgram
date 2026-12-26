@@ -18,6 +18,7 @@ class SessionController;
 
 namespace Ui {
 class ScrollArea;
+class SettingsButton;
 class Shadow;
 } // namespace Ui
 
@@ -98,11 +99,13 @@ private:
 	Ui::Animations::Simple _a_appearance;
 
 	bool _ignoringEnterEvents = false;
+	bool _showRequested = false;
 
 	base::Timer _showTimer;
 	base::Timer _hideTimer;
 
 	object_ptr<Ui::ScrollArea> _scroll;
+	object_ptr<Ui::SettingsButton> _search;
 
 	rpl::lifetime _refreshListLifetime;
 	PeerData *_listPeer = nullptr;

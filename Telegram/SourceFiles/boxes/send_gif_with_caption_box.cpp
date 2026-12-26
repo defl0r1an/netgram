@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/send_gif_with_caption_box.h"
+#include "ayu/ayu_settings.h"
 
 #include "api/api_editing.h"
 #include "base/event_filter.h"
@@ -126,9 +127,11 @@ void SetupCaptionFieldInBox(
 
 	const auto session = &controller->session();
 	const auto checkCharsLimitation = [=](auto repeat) -> void {
-		const auto remove = Ui::ComputeFieldCharacterCount(field)
+		const auto count = Ui::ComputeFieldCharacterCount(field);
+		const auto remove = count
 			- Data::PremiumLimits(session).captionLengthCurrent();
-		if (remove > 0) {
+		if (remove > 0
+				|| (count && AyuSettings::getInstance().showCharacterCounter())) {
 			if (!state->charsLimitation) {
 				state->charsLimitation = base::make_unique_q<Limit>(
 					field,
@@ -139,13 +142,16 @@ void SetupCaptionFieldInBox(
 					repeat(repeat);
 				}, state->charsLimitation->lifetime());
 			}
-			state->charsLimitation->setLeft(remove);
+			state->charsLimitation->setLeft(remove > 0 ? remove : -count);
 			state->charsLimitation->show();
 		} else {
 			state->charsLimitation = nullptr;
 		}
 	};
-	field->changes() | rpl::on_next([=] {
+	rpl::merge(
+		field->changes(),
+		AyuSettings::getInstance().showCharacterCounterValue() | rpl::to_empty
+	) | rpl::on_next([=] {
 		checkCharsLimitation(checkCharsLimitation);
 	}, field->lifetime());
 }
@@ -752,7 +758,7 @@ void EditCaptionBox(
 			show->showToast(tr::lng_edit_error(tr::now));
 			return;
 		}
-		const auto textLength = textWithTags.text.size();
+		const auto textLength = Ui::ComputeRealUnicodeCharactersCount(textWithTags.text);
 		const auto limit = Data::PremiumLimits(
 			&item->history()->session()).captionLengthCurrent();
 		if (textLength > limit) {

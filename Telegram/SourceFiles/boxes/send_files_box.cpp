@@ -235,7 +235,8 @@ void EditFileCaptionBox(
 		st.files.caption,
 		Ui::InputField::Mode::MultiLine,
 		tr::lng_photo_caption());
-	field->setMaxLength(maxCaptionLength);
+	field->setMaxLength(2 * maxCaptionLength);
+	HistoryView::Controls::InstallTextCounter(field);
 	field->setSubmitSettings(Core::App().settings().sendSubmitWay());
 	Ui::ResizeFitChild(wrap, field);
 	if (window) {
@@ -1688,6 +1689,7 @@ void SendFilesBox::updateCaptionVisibility() {
 	_caption->setVisible(can);
 	if (_emojiToggle) {
 		_emojiToggle->setVisible(can);
+		checkCharsLimitation();
 	}
 	if (_aiButton) {
 		_aiButton->setVisible(can
@@ -2490,7 +2492,7 @@ void SendFilesBox::setupCaption() {
 	_caption->setSubmitSettings(
 		Core::App().settings().sendSubmitWay());
 	_caption->setMaxLength(
-		Data::PremiumLimits(&_show->session()).captionLengthCurrent());
+		2 * Data::PremiumLimits(&_show->session()).captionLengthCurrent());
 
 	_caption->heightChanges(
 	) | rpl::on_next([=] {
@@ -2535,6 +2537,10 @@ void SendFilesBox::setupCaption() {
 
 	updateCaptionVisibility();
 	setupEmojiPanel();
+	AyuSettings::getInstance().showCharacterCounterChanges(
+	) | rpl::on_next([=] {
+		checkCharsLimitation();
+	}, _caption->lifetime());
 
 	rpl::single(rpl::empty_value()) | rpl::then(
 		_caption->changes()
@@ -2611,8 +2617,10 @@ TextWithTags SendFilesBox::fieldText() const {
 void SendFilesBox::checkCharsLimitation() {
 	const auto limits = Data::PremiumLimits(&_show->session());
 	const auto caption = fieldText();
-	const auto remove = caption.text.size() - limits.captionLengthCurrent();
-	if ((remove > 0) && _emojiToggle) {
+	const auto count = Ui::ComputeRealUnicodeCharactersCount(caption.text);
+	const auto remove = count - limits.captionLengthCurrent();
+	if (_emojiToggle && ((remove > 0)
+			|| (count && AyuSettings::getInstance().showCharacterCounter()))) {
 		if (!_charsLimitation) {
 			_charsLimitation = base::make_unique_q<CharactersLimitLabel>(
 				this,
@@ -2625,7 +2633,7 @@ void SendFilesBox::checkCharsLimitation() {
 				checkCharsLimitation();
 			}, _charsLimitation->lifetime());
 		}
-		_charsLimitation->setLeft(remove);
+		_charsLimitation->setLeft(remove > 0 ? remove : -count);
 	} else {
 		if (_charsLimitation) {
 			_charsLimitation = nullptr;
@@ -3025,7 +3033,7 @@ void SendFilesBox::saveSendWaySettings(bool rememberAll) {
 bool SendFilesBox::validateLength(const QString &text) const {
 	const auto session = &_show->session();
 	const auto limit = Data::PremiumLimits(session).captionLengthCurrent();
-	const auto remove = int(text.size()) - limit;
+	const auto remove = Ui::ComputeRealUnicodeCharactersCount(text) - limit;
 	if (remove <= 0) {
 		return true;
 	}

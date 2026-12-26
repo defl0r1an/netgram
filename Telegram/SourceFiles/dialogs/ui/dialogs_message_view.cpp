@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "netgram/plugins/plugins.h"
 #include "dialogs/ui/dialogs_message_view.h"
 
 #include "core/ui_integration.h"
@@ -219,6 +220,13 @@ void MessageView::prepare(
 		preview.text = Text::Mid(preview.text, senderTill);
 	} else {
 		_senderCache = { st::dialogsTextWidthMin };
+	}
+	if (Netgram::Plugins::HasUiHook(u"dialog_preview"_q)) {
+		const auto replacement = Netgram::Plugins::UiHookText(
+			u"dialog_preview"_q, nullptr, history->peer, preview.text.text);
+		if (replacement && *replacement != preview.text.text) {
+			preview.text = TextWithEntities{ replacement->left(512) };
+		}
 	}
 	TextUtilities::Trim(preview.text);
 	auto textToCache = DialogsPreviewText(std::move(preview.text));

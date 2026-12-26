@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "mtproto/proxy/native/zsg_warp.h"
 
+#include "netgram/appearance.h"
 #include "netgram/plugins/plugin_config.h"
 
 #include "netgram/plugins/plugins.h"
@@ -385,6 +386,7 @@ void Application::run() {
 	AyuInfra::init();
 	Netgram::Config::Instance().setWorkingDir(cWorkingDir());
 	style::StartManager(cScale());
+	Netgram::Appearance::Initialize();
 	Ui::Accessible::Init();
 	Ui::InitTextOptions();
 	Ui::StartCachedCorners();

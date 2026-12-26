@@ -393,6 +393,7 @@ void PeerData::setUserpic(
 		PhotoId photoId,
 		const ImageLocation &location,
 		bool hasVideo) {
+	owner().forgetProfileUserpic(id);
 	_userpicPhotoId = photoId;
 	_userpicHasVideo = hasVideo ? 1 : 0;
 	_userpic.set(&session(), ImageWithLocation{ .location = location });
@@ -499,10 +500,8 @@ QImage PeerData::GenerateUserpicImage(
 		Ui::PeerUserpicView &view,
 		int size,
 		std::optional<int> radius) {
+	const auto shape = peer->userpicShape();
 	if (!radius) {
-		const auto shape = peer->isForum()
-			? Ui::PeerUserpicShape::Forum
-			: Ui::PeerUserpicShape::Circle;
 		if (AyuUserpic::ShouldOverrideShape(shape)) {
 			radius = AyuUserpic::ComputeRadius(size);
 		}
@@ -521,7 +520,7 @@ QImage PeerData::GenerateUserpicImage(
 			return image;
 		} else if (radius) {
 			return round(*radius);
-		} else if (peer->isForum()) {
+		} else if (shape == Ui::PeerUserpicShape::Forum) {
 			return round(size * Ui::ForumUserpicRadiusMultiplier());
 		} else {
 			return Images::Circle(std::move(image));
@@ -538,7 +537,7 @@ QImage PeerData::GenerateUserpicImage(
 	} else if (radius) {
 		const auto r = *radius;
 		peer->ensureEmptyUserpic()->paintRounded(p, 0, 0, size, size, r);
-	} else if (peer->isForum()) {
+	} else if (shape == Ui::PeerUserpicShape::Forum) {
 		peer->ensureEmptyUserpic()->paintRounded(
 			p,
 			0,

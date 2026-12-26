@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/peers/edit_contact_box.h"
+#include "ayu/ayu_settings.h"
 
 #include "api/api_peer_photo.h"
 #include "api/api_text_entities.h"
@@ -539,7 +540,10 @@ void Controller::setupNotesField() {
 				limitState->charsLimitation->raise();
 			}, limitState->charsLimitation->lifetime());
 		}
-		limitState->charsLimitation->setLeft(remove);
+		limitState->charsLimitation->setLeft(
+			(remove > 0 || !AyuSettings::getInstance().showCharacterCounter())
+				? remove
+				: -(limit + remove));
 	};
 
 	_notesField->changes() | rpl::on_next([=] {

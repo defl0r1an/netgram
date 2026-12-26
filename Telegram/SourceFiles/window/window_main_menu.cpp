@@ -38,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_app_config.h"
 #include "main/main_domain.h"
 #include "main/main_session.h"
+#include "media/player/media_player_music_search.h"
 #include "main/main_session_settings.h"
 #include "mtproto/config/mtproto_config.h"
 #include "settings/sections/settings_advanced.h"
@@ -51,7 +52,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/button_context_menu.h"
 #include "ui/controls/swipe_handler.h"
 #include "ui/controls/userpic_button.h"
-#include "ui/effects/snowflakes.h"
+#include "netgram/appearance.h"
+#include "ui/effects/season_snow.h"
 #include "ui/effects/toggle_arrow.h"
 #include "ui/text/text_options.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
@@ -211,20 +213,6 @@ void ShowNetgramNews(not_null<SessionController*> controller) {
 }
 
 constexpr auto kPlayStatusLimit = 12;
-
-[[nodiscard]] bool CanCheckSpecialEvent() {
-	static const auto result = [] {
-		const auto now = QDate::currentDate();
-		return (now.month() == 12) || (now.month() == 1 && now.day() == 1);
-	}();
-	return result;
-}
-
-[[nodiscard]] bool CheckSpecialEvent() {
-	const auto now = QDate::currentDate();
-	return (now.month() == 12 && now.day() >= 24)
-		|| (now.month() == 1 && now.day() == 1);
-}
 
 [[nodiscard]] rpl::producer<TextWithEntities> SetStatusLabel(
 		not_null<Main::Session*> session) {
@@ -565,41 +553,13 @@ MainMenu::MainMenu(
 
 	initResetScaleButton();
 
-	if (CanCheckSpecialEvent() && CheckSpecialEvent()) {
-		const auto snowLifetime = lifetime().make_state<rpl::lifetime>();
-		const auto rebuild = [=] {
-			const auto snowRaw = Ui::CreateChild<Ui::RpWidget>(this);
-			const auto snow = snowLifetime->make_state<Ui::Snowflakes>(
-				[=](const QRect &r) { snowRaw->update(r); });
-			snow->setBrush(QColor(230, 230, 230));
-			_showFinished.value(
-			) | rpl::on_next([=](bool shown) {
-				snow->setPaused(!shown);
-			}, snowRaw->lifetime());
-			snowRaw->paintRequest(
-			) | rpl::on_next([=](const QRect &r) {
-				auto p = QPainter(snowRaw);
-				p.fillRect(r, st::mainMenuBg);
-				drawName(p);
-				snow->paint(p, snowRaw->rect());
-			}, snowRaw->lifetime());
-			widthValue(
-			) | rpl::on_next([=](int width) {
-				snowRaw->setGeometry(0, 0, width, st::mainMenuCoverHeight);
-			}, snowRaw->lifetime());
-			snowRaw->show();
-			snowRaw->lower();
-			snowRaw->setAttribute(Qt::WA_TransparentForMouseEvents);
-			snowLifetime->add([=] { base::unique_qptr{ snowRaw }; });
-		};
-		Window::Theme::IsNightModeValue(
-		) | rpl::on_next([=](bool isNightMode) {
-			snowLifetime->destroy();
-			if (isNightMode) {
-				rebuild();
-			}
-		}, lifetime());
-	}
+	Ui::AttachSeasonSnow(
+		this,
+		Netgram::Appearance::SnowEnabledValue(),
+		widthValue() | rpl::map([](int width) {
+			return QRect(0, 0, width, st::mainMenuCoverHeight);
+		}),
+		_showFinished.value());
 
 	setupSwipe();
 }
@@ -919,6 +879,12 @@ void MainMenu::setupMenu() {
 		)->setClickedCallback([=] {
 			controller->showPeerHistory(controller->session().user());
 		});
+		addAction(
+			tr::lng_all_music(),
+			{ &st::infoIconMediaAudio }
+		)->setClickedCallback([=] {
+			Media::Player::ShowMusicSearch(controller);
+		});
 		for (const auto &type : { u"drawer_menu"_q, u"main_menu"_q }) {
 			for (const auto &entry : Netgram::Plugins::MenuItems(type)) {
 				const auto id = entry.id;
@@ -947,16 +913,8 @@ void MainMenu::setupMenu() {
 			addAction(
 				tr::ayu_LReadMessages(),
 				{&st::ayuLReadMenuIcon}
-			)->setClickedCallback([=]() mutable
-			{
-				auto &ghost = AyuSettings::ghost(&controller->session());
-				const auto prev = ghost.sendReadMessages();
-				ghost.setSendReadMessages(false);
-
-				const auto chats = controller->session().data().chatsList();
-				MarkAsReadChatList(chats);
-
-				ghost.setSendReadMessages(prev);
+			)->setClickedCallback([=] {
+				MarkAsReadChatListLocally(controller->session().data().chatsList());
 			});
 		}
 

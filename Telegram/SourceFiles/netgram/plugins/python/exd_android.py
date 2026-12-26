@@ -326,6 +326,8 @@ def post(notification_id, account, *args):
     host = _host()
     for delegate in list(host._observers.get(int(notification_id), [])):
         plugin_id = _owner_of(delegate)
+        if int(notification_id) == NotificationCenter.didReceiveNewMessages and not host._permits(plugin_id, "messages.read"):
+            continue
         try:
             if plugin_id:
                 with host._plugin_context(plugin_id):

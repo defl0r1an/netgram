@@ -395,11 +395,15 @@ def install(host, plugins_dir, settings_dir, files_dir, deps_dir, interactive=Tr
     for key, rules in (stored.get("net") or {}).items():
         if _type(key) is _str and _type(rules) is _dict:
             net_rules[key] = {d: r for d, r in rules.items() if _type(d) is _str and r in ("allow", "deny")}
+    extra_keys = ("clipboard", "links", "notify", "webview", "files_read", "files_write",
+                  "msg_send", "msg_edit", "msg_delete", "history_read", "player_read",
+                  "player_control", "compose_read", "compose_write", "folders_read",
+                  "ui_filter", "media_filter", "file_events", "outgoing_filter")
     extra_rules = {}
     for key, rules in (stored.get("extra") or {}).items():
         if _type(key) is _str and _type(rules) is _dict:
             extra_rules[key] = {d: r for d, r in rules.items()
-                                if d in ("clipboard", "links", "notify", "webview", "files_read", "files_write", "msg_send", "msg_edit", "msg_delete") and r in ("allow", "deny", "ask")}
+                                if d in extra_keys and r in ("allow", "deny", "ask")}
     files_granted = {}
     once = set()
     leak_once = set()
@@ -1341,7 +1345,7 @@ def install(host, plugins_dir, settings_dir, files_dir, deps_dir, interactive=Tr
                     cut = _rfind(third, "=")
                     key = third[:cut] if cut > 0 else ""
                     value = third[cut + 1:] if cut > 0 else ""
-                    if key in ("clipboard", "links", "notify", "webview", "files_read", "files_write", "msg_send", "msg_edit", "msg_delete"):
+                    if key in extra_keys:
                         bucket = extra_rules.setdefault(first, {})
                         if value in ("allow", "deny", "ask"):
                             _dset(bucket, key, value)

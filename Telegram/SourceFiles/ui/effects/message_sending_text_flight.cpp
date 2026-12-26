@@ -713,6 +713,10 @@ rpl::producer<> MessageSendingTextFlight::destroyRequests() const {
 }
 
 void MessageSendingTextFlight::tick(float64 progress) {
+	if (_finishing || !_toInfo.view()) {
+		finish();
+		return;
+	}
 	const auto context = _toInfo.paintContext();
 
 	// Not in target emissions: a scroll moves the list before its visible top.
@@ -723,12 +727,19 @@ void MessageSendingTextFlight::tick(float64 progress) {
 }
 
 void MessageSendingTextFlight::refresh() {
+	if (_finishing) {
+		return;
+	}
 	const auto view = _toInfo.view();
 	if (!view || !_target) {
 		finish();
 		return;
 	}
 	refreshBounds(view);
+	if (!_target || _toInfo.view() != view) {
+		finish();
+		return;
+	}
 	const auto target = clampedTarget(view->height());
 	if (!_residual) {
 		_residual = _start - target;
@@ -742,7 +753,7 @@ void MessageSendingTextFlight::refresh() {
 		int(base::SafeRound(_residual->y() * y)));
 	setGeometry(QRect(_position + _bounds.topLeft(), _bounds.size()));
 	update();
-	if (_progress == 1. && target == *_target) {
+	if (_progress == 1. && _target && target == *_target) {
 		finish();
 	}
 }
@@ -866,12 +877,20 @@ void MessageSendingTextFlight::paintMorph(
 }
 
 void MessageSendingTextFlight::finish() {
-	const auto view = _toInfo.view();
-	const auto owner = view ? &view->history()->owner() : nullptr;
-	_destroyRequests.fire({});
-	if (owner) {
-		owner->requestViewRepaint(view);
+	if (_finishing) {
+		return;
 	}
+	_finishing = true;
+	_giveUpTimer.cancel();
+	// Target changes can be delivered recursively by layout or painting.
+	crl::on_main(this, [=] {
+		const auto view = _toInfo.view();
+		const auto owner = view ? &view->history()->owner() : nullptr;
+		_destroyRequests.fire({});
+		if (owner) {
+			owner->requestViewRepaint(view);
+		}
+	});
 }
 
 } // namespace Ui

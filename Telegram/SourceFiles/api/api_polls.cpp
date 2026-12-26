@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "netgram/chat_privacy.h"
 #include "api/api_polls.h"
 
 #include "api/api_common.h"
@@ -347,11 +348,9 @@ void Polls::sendVotes(
 			}
 		}
 		_session->updates().applyUpdates(result);
-		const auto &ghost = AyuSettings::ghost(_session);
-		if (!ghost.sendReadMessages()
-			&& ghost.markReadAfterAction()
-			&& item) {
-			readHistory(item);
+		if (const auto current = _session->data().message(itemId);
+				current && Netgram::Privacy::ReadAfterAction(current->history()->peer)) {
+			readHistory(current);
 		}
 	}).fail([=](const MTP::Error &error) {
 		_pollVotesRequestIds.erase(itemId);

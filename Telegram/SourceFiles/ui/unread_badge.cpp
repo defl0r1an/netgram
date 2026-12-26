@@ -150,6 +150,7 @@ struct PeerBadge::EmojiStatus {
 	std::unique_ptr<Ui::Text::CustomEmoji> emoji;
 	QPoint lastPosition;
 	QColor lastColor;
+	int outerWidth = 0;
 	int skip = 0;
 	bool painted = false;
 };
@@ -289,10 +290,10 @@ int PeerBadge::drawGetWidth(QPainter &p, Descriptor &&descriptor) {
 	const auto hidePremiumStatuses = settings.hidePremiumStatuses();
 
 	const auto peer = descriptor.peer;
+	if (_emojiStatus) {
+		_emojiStatus->painted = false;
+	}
 	if (const auto type = ChooseTextBadge(descriptor)) {
-		if (_emojiStatus) {
-			_emojiStatus->painted = false;
-		}
 		return drawTextBadge(p, descriptor, *type);
 	}
 	const auto verifyCheck = descriptor.verified && peer->isVerified();
@@ -383,8 +384,6 @@ int PeerBadge::drawGetWidth(QPainter &p, Descriptor &&descriptor) {
 			rectForName.setWidth(rectForName.width() + verifyWidth);
 		}
 		descriptor.nameWidth += result;
-	} else if (_emojiStatus) {
-		_emojiStatus->painted = false;
 	}
 
 	if (paintExtera) {
@@ -480,7 +479,9 @@ int PeerBadge::drawPremiumEmojiStatus(
 		_emojiStatus->emoji = MakeWrappedEmoji<LimitedLoopsEmoji>(
 			manager.create(
 				Data::EmojiStatusCustomId(id),
-				descriptor.customEmojiRepaint),
+				descriptor.emojiStatusRepaint
+					? descriptor.emojiStatusRepaint
+					: descriptor.customEmojiRepaint),
 			kPlayStatusLimit);
 	}
 	if (!_emojiStatus->emoji) {
@@ -489,6 +490,7 @@ int PeerBadge::drawPremiumEmojiStatus(
 	_emojiStatus->lastPosition = QPoint(
 		iconx - 2 * _emojiStatus->skip,
 		icony + _emojiStatus->skip);
+	_emojiStatus->outerWidth = descriptor.outerWidth;
 	_emojiStatus->lastColor = (*descriptor.premiumFg)->c;
 	_emojiStatus->painted = true;
 	_emojiStatus->emoji->paint(p, {
@@ -520,11 +522,14 @@ int PeerBadge::drawExteraCustom(
 		using namespace Ui::Text;
 		auto &manager = peer->session().data().customEmojiManager();
 		_exteraCustomStatus->id = id;
-		_exteraCustomStatus->emoji = std::make_unique<LimitedLoopsEmoji>(
+		_exteraCustomStatus->emoji = MakeWrappedEmoji<LimitedLoopsEmoji>(
 			manager.create(
 				Data::EmojiStatusCustomId(id),
 				descriptor.customEmojiRepaint),
 			kPlayStatusLimit);
+	}
+	if (!_exteraCustomStatus->emoji) {
+		return 0;
 	}
 	_exteraCustomStatus->emoji->paint(p, {
 		.textColor = (*descriptor.premiumFg)->c,
@@ -572,8 +577,11 @@ int PeerBadge::drawExteraSupporter(QPainter &p, const Descriptor &descriptor) {
 	return iconw;
 }
 
-QRect PeerBadge::emojiStatusRect() const {
-	if (!_emojiStatus || !_emojiStatus->emoji || !_emojiStatus->painted) {
+QRect PeerBadge::emojiStatusRect(int outerWidth) const {
+	if (!_emojiStatus
+		|| !_emojiStatus->emoji
+		|| !_emojiStatus->painted
+		|| (outerWidth && outerWidth != _emojiStatus->outerWidth)) {
 		return QRect();
 	}
 	return QRect(

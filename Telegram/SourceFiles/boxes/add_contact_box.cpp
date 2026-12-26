@@ -35,6 +35,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/userpic_button.h"
 #include "ui/text/format_values.h"
 #include "ui/toast/toast.h"
+#include "history/view/controls/history_view_characters_limit.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/fields/special_fields.h"
 #include "ui/widgets/checkbox.h"
@@ -587,6 +588,7 @@ void GroupInfoBox::prepare() {
 			: tr::lng_dlg_new_group_name)(),
 		_initialTitle);
 	_title->setMaxLength(Ui::EditPeer::kMaxGroupChannelTitle);
+	HistoryView::Controls::InstallTextCounter(_title.data());
 	_title->setInstantReplaces(Ui::InstantReplaces::Default());
 	_title->setInstantReplacesEnabled(
 		Core::App().settings().replaceEmojiValue(),
@@ -604,6 +606,7 @@ void GroupInfoBox::prepare() {
 			tr::lng_create_group_description());
 		_description->show();
 		_description->setMaxLength(Ui::EditPeer::kMaxChannelDescription);
+		HistoryView::Controls::InstallTextCounter(_description.data());
 		_description->setInstantReplaces(Ui::InstantReplaces::Default());
 		_description->setInstantReplacesEnabled(
 			Core::App().settings().replaceEmojiValue(),

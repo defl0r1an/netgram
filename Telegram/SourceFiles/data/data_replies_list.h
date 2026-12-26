@@ -63,6 +63,7 @@ public:
 
 	void readTill(not_null<HistoryItem*> item);
 	void readTill(MsgId tillId);
+	void readTillLocally(MsgId tillId);
 
 	[[nodiscard]] bool canDeleteMyTopic() const;
 	[[nodiscard]] bool hasNonServiceMessage() const;

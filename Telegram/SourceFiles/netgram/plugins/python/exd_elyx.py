@@ -145,12 +145,6 @@ def read_meta(path):
         info = {str(k).strip("_") if str(k).startswith("__") else str(k): v for k, v in info.items()}
         strings = _strings_from_archive(archive, layout["strings"])
     plugin_id = metadata_parser._validate_plugin_id(info.get("id"))
-    requirements = info.get("requirements") or []
-    if isinstance(requirements, str):
-        requirements = [r.strip() for r in requirements.split(",") if r.strip()]
-    app_version = info.get("app_version")
-    if not app_version and info.get("min_version"):
-        app_version = ">=%s" % info.get("min_version")
     requires = info.get("requires") or {}
     return {
         "id": plugin_id,
@@ -159,15 +153,8 @@ def read_meta(path):
         "author": str(info.get("author") or ""),
         "version": str(info.get("version") or "1.0.0"),
         "icon": info.get("icon"),
-        "app_version": app_version,
-        "sdk_version": info.get("sdk_version"),
-        "beta": False,
-        "requirements": list(requirements) if isinstance(requirements, (list, tuple)) else [],
-        "permissions": [],
-        "permissions_declared": False,
+        **metadata_parser.manifest_fields(info),
         "format": "elyx",
-        "desktop": bool(info.get("desktop", False)),
-        "ported_from": str(info.get("ported_from") or ""),
         "requires": dict(requires) if isinstance(requires, dict) else {},
         "elyx": {"refmap": refmap, "layout": layout, "metainfo": info},
     }

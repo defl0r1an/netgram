@@ -137,6 +137,38 @@ void PaintCommunityUserpicEffect(
 	p.drawImage(QPointF(x - peek, y), cache.image);
 }
 
+QImage ProfileUserpics::lookup(const Key &key) const {
+	if (key.source) {
+		const auto entry = _entries.object(key.peer);
+		if (entry && entry->key == key) {
+			return entry->rendered;
+		}
+	}
+	return {};
+}
+
+void ProfileUserpics::remember(
+		const Key &key,
+		std::shared_ptr<QImage> cloud,
+		QImage rendered) {
+	if (!key.source || !cloud || cloud->isNull() || rendered.isNull()
+			|| cloud->cacheKey() != key.source) {
+		return;
+	}
+	const auto cost = cloud->sizeInBytes() + rendered.sizeInBytes() + sizeof(Entry);
+	if (cost <= kMaxBytes) {
+		_entries.insert(key.peer, new Entry{
+			key,
+			std::move(cloud),
+			std::move(rendered),
+		}, int(cost));
+	}
+}
+
+void ProfileUserpics::forget(quint64 peer) {
+	_entries.remove(peer);
+}
+
 bool PeerUserpicLoading(const PeerUserpicView &view) {
 	return view.cloud && view.cloud->isNull();
 }
@@ -153,7 +185,11 @@ void ValidateUserpicCache(
 	const auto version = style::PaletteVersion();
 	const auto shapeValue = static_cast<uint32>(shape) & 3;
 	const auto ayuState = AyuUserpic::PackedState();
-	const auto regenerate = (view.cached.size() != QSize(size, size))
+	const auto sourceKey = cloud ? cloud->cacheKey() : qint64(0);
+	const auto dpr = style::DevicePixelRatio();
+	const auto regenerate = (view.cached.size() != full)
+		|| (view.sourceKey != sourceKey)
+		|| (view.cachedDpr != dpr)
 		|| (view.shape != shapeValue)
 		|| (view.ayuState != ayuState)
 		|| (cloud && !view.empty.null())
@@ -162,6 +198,8 @@ void ValidateUserpicCache(
 	if (!regenerate) {
 		return;
 	}
+	view.sourceKey = sourceKey;
+	view.cachedDpr = dpr;
 	view.empty = empty;
 	view.shape = shapeValue;
 	view.paletteVersion = version;

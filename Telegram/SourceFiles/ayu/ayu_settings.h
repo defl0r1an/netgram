@@ -333,6 +333,7 @@ public:
 	[[nodiscard]] bool showStreamerToggleInTray() const { return _showStreamerToggleInTray.current(); }
 	[[nodiscard]] const QString &monoFont() const { return _monoFont.current(); }
 	[[nodiscard]] bool hideNotificationCounters() const { return _hideNotificationCounters.current(); }
+	[[nodiscard]] bool showCharacterCounter() const { return _showCharacterCounter.current(); }
 	[[nodiscard]] bool hideNotificationBadge() const { return _hideNotificationBadge.current(); }
 	[[nodiscard]] bool hideAllChatsFolder() const { return _hideAllChatsFolder.current(); }
 	[[nodiscard]] ChannelBottomButton channelBottomButton() const { return _channelBottomButton.current(); }
@@ -420,6 +421,7 @@ public:
 	void setShowStreamerToggleInTray(bool val);
 	void setMonoFont(const QString &val);
 	void setHideNotificationCounters(bool val);
+	void setShowCharacterCounter(bool val);
 	void setHideNotificationBadge(bool val);
 	void setHideAllChatsFolder(bool val);
 	void setChannelBottomButton(ChannelBottomButton val);
@@ -574,7 +576,9 @@ public:
 	[[nodiscard]] rpl::producer<QString> monoFontValue() const { return _monoFont.value(); }
 	[[nodiscard]] rpl::producer<QString> monoFontChanges() const { return _monoFont.changes(); }
 	[[nodiscard]] rpl::producer<bool> hideNotificationCountersValue() const { return _hideNotificationCounters.value(); }
+	[[nodiscard]] rpl::producer<bool> showCharacterCounterValue() const { return _showCharacterCounter.value(); }
 	[[nodiscard]] rpl::producer<bool> hideNotificationCountersChanges() const { return _hideNotificationCounters.changes(); }
+	[[nodiscard]] rpl::producer<bool> showCharacterCounterChanges() const { return _showCharacterCounter.changes(); }
 	[[nodiscard]] rpl::producer<bool> hideNotificationBadgeValue() const { return _hideNotificationBadge.value(); }
 	[[nodiscard]] rpl::producer<bool> hideNotificationBadgeChanges() const { return _hideNotificationBadge.changes(); }
 	[[nodiscard]] rpl::producer<bool> hideAllChatsFolderValue() const { return _hideAllChatsFolder.value(); }
@@ -691,6 +695,7 @@ private:
 	rpl::variable<bool> _hidePremiumStatuses = false;
 	rpl::variable<QString> _monoFont;
 	rpl::variable<bool> _hideNotificationCounters = false;
+	rpl::variable<bool> _showCharacterCounter = true;
 	rpl::variable<bool> _hideNotificationBadge = false;
 	rpl::variable<bool> _hideAllChatsFolder = false;
 	rpl::variable<ChannelBottomButton> _channelBottomButton = ChannelBottomButton::DiscussWithFallback;

@@ -47,6 +47,7 @@ class Session;
 } // namespace Main
 
 namespace Ui {
+class ProfileUserpics;
 class BoxContent;
 } // namespace Ui
 
@@ -270,6 +271,8 @@ public:
 	void subscribeForTopicRepliesLists();
 	void clear();
 
+	[[nodiscard]] Ui::ProfileUserpics &profileUserpics();
+	void forgetProfileUserpic(PeerId peer);
 	void keepAlive(std::shared_ptr<PhotoMedia> media);
 	void keepAlive(std::shared_ptr<DocumentMedia> media);
 
@@ -1249,6 +1252,7 @@ private:
 	const not_null<Main::Session*> _session;
 
 	Storage::DatabasePointer _cache;
+	std::unique_ptr<Ui::ProfileUserpics> _profileUserpics;
 	Storage::DatabasePointer _bigFileCache;
 	Storage::DatabasePointer _emojiCache;
 

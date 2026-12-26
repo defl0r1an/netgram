@@ -131,6 +131,9 @@ void SaveLastPlaybackPosition(
 	const auto limit = document->isVideoFile()
 		? kMinLengthForSavePositionVideo
 		: kMinLengthForSavePositionMusic;
+	if (state.frequency <= 0) {
+		return;
+	}
 	const auto time = (state.position == kTimeUnknown
 		|| state.length == kTimeUnknown
 		|| state.state == State::PausedAtEnd
@@ -338,6 +341,15 @@ void Instance::setSession(not_null<Data*> data, Main::Session *session) {
 	data->playlistLifetime.destroy();
 	data->playlistOtherLifetime.destroy();
 	data->sessionLifetime.destroy();
+	// The same peer and message ids can exist in two logged-in accounts.
+	// Slice keys do not encode the owning session.
+	data->playlistSlice.reset();
+	data->playlistSliceKey.reset();
+	data->playlistRequestedKey.reset();
+	data->playlistOtherSlice.reset();
+	data->playlistOtherRequestedKey.reset();
+	data->playlistIndex.reset();
+	data->shuffleData.reset();
 	data->session = session;
 	if (session) {
 		session->account().sessionChanges(
@@ -374,16 +386,25 @@ void Instance::clearStreamed(not_null<Data*> data, bool savePosition) {
 	if (!data->streamed || data->streamed->clearing) {
 		return;
 	}
-	data->streamed->clearing = true;
-	if (savePosition) {
+	const auto stream = data->streamed.get();
+	stream->clearing = true;
+	// A replacement can arrive before the first state made this id current.
+	// Save to the document that owns this stream, never the previous track.
+	if (const auto document = stream->id.audio(); savePosition && document) {
 		SaveLastPlaybackPosition(
-			data->current.audio(),
-			data->streamed->instance.player().prepareLegacyState());
+			document,
+			stream->instance.player().prepareLegacyState());
 	}
-	data->streamed->instance.stop();
 	data->isPlaying = false;
+	stream->instance.stop();
+	if (data->streamed.get() != stream) {
+		return;
+	}
 	requestRoundVideoResize();
 	emitUpdate(data->type);
+	if (data->streamed.get() != stream) {
+		return;
+	}
 	data->streamed = nullptr;
 
 	_roundPlaying = false;
@@ -660,7 +681,10 @@ bool Instance::moveInPlaylist(
 		return false;
 	};
 	const auto jumpById = [&](FullMsgId id) {
-		return jumpByItem(data->history->owner().message(id));
+		const auto item = data->history
+			? data->history->owner().message(id)
+			: nullptr;
+		return item && jumpByItem(item);
 	};
 	const auto repeatAll = (repeat(data) == RepeatMode::All);
 
@@ -1305,11 +1329,12 @@ void Instance::playPauseCancelClicked(AudioMsgId::Type type) {
 }
 
 void Instance::startSeeking(AudioMsgId::Type type) {
-	if (auto data = getData(type)) {
-		data->seeking = data->current;
+	const auto data = getData(type);
+	if (!data || !data->current || data->seeking == data->current) {
+		return;
 	}
-	pause(type);
-	emitUpdate(type);
+	data->seeking = data->current;
+	pause(type); // Already emits the updated state.
 	_seekingChanges.fire({ .seeking = Seeking::Start, .type = type });
 }
 
@@ -1518,9 +1543,16 @@ void Instance::emitUpdate(AudioMsgId::Type type, CheckCallback check) {
 			_listenTracker->update(state);
 		}
 
-		auto finished = false;
+		// Notifications and autoplay may synchronously start another track.
+		// Consume the old end once, before invoking any of those callbacks.
+		const auto wasPlaying = std::exchange(data->isPlaying, !IsStopped(state.state));
+		const auto stream = data->streamed.get();
 		_updatedNotifier.fire_copy({state});
-		if (data->isPlaying && state.state == State::StoppedAtEnd) {
+		if (data->current != state.id || data->streamed.get() != stream) {
+			return;
+		}
+		auto finished = false;
+		if (wasPlaying && state.state == State::StoppedAtEnd) {
 			if (repeat(data) == RepeatMode::One) {
 				play(data->current);
 			} else if (OptionDisableAutoplayNext.value()) {
@@ -1529,7 +1561,6 @@ void Instance::emitUpdate(AudioMsgId::Type type, CheckCallback check) {
 				finished = true;
 			}
 		}
-		data->isPlaying = !IsStopped(state.state);
 		if (finished) {
 			_tracksFinished.fire_copy(type);
 			if (type == AudioMsgId::Type::Voice) {

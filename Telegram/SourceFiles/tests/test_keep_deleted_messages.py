@@ -67,10 +67,14 @@ def test_delete_updates_keep_items_when_pref_enabled():
     for body in (messages_deleted, non_channel_deleted):
         assert "Core::App().settings().keepDeletedMessages()" in body
         assert "item->markDeletedBySender();" in body
-        assert "notifyItemsAboutToBeDestroyed(toDestroy);" in body
-        assert "item->destroy();" in body
+        assert "&& !Netgram::Privacy::RetentionBlocked(history->peer)" in body
+        assert "toDestroy.push_back(item);" in body
         assert body.index("item->markDeletedBySender();") < body.index(
-            "notifyItemsAboutToBeDestroyed(toDestroy);")
+            "destroyMessagesWithCacheCleanup(toDestroy);")
+    cleanup = body_after(DATA_SESSION, "void Session::destroyMessagesWithCacheCleanup")
+    assert cleanup.index("notifyItemsAboutToBeDestroyed(items);") < cleanup.index(
+        "items[i]->destroy();")
+    assert "message(ids[i]) == items[i]" in cleanup
 
 
 def test_late_loaded_unknown_deleted_messages_get_marker():
@@ -78,9 +82,11 @@ def test_late_loaded_unknown_deleted_messages_get_marker():
         HISTORY_CPP,
         "not_null<HistoryItem*> History::addNewMessage")
 
-    assert "const auto unknownDeleted = newMessage" in history
-    assert "&& isUnknownMessageDeleted(id);" in history
-    assert "if (unknownDeleted)" in history
+    assert "const auto wasDeleted = newMessage && isMessageDeleted(id);" in history
+    assert "if (wasDeleted)" in history
+    assert "Privacy::RetentionBlocked(peer)" in history
+    assert "target && target->isDeletedBySender()" in history
+    assert "destroyMessageWithCacheCleanup(target)" in history
     assert "item->markDeletedBySender();" in history
     assert history.index("const auto item = createItem(") < history.index(
         "item->markDeletedBySender();")
@@ -105,8 +111,7 @@ def test_kept_deleted_messages_show_bottom_info_marker():
 
 
 if __name__ == "__main__":
-    test_keep_deleted_messages_pref_defaults_on()
-    test_deleted_by_sender_flag_and_marker_exist()
-    test_delete_updates_keep_items_when_pref_enabled()
-    test_late_loaded_unknown_deleted_messages_get_marker()
-    test_kept_deleted_messages_show_bottom_info_marker()
+    for name, value in list(globals().items()):
+        if name.startswith("test_") and callable(value):
+            value()
+    print("ok")

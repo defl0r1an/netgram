@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/sections/settings_information.h"
+#include "ayu/ayu_settings.h"
 
 #include "mtproto/instance/mtp_instance.h"
 #include "api/api_peer_photo.h"
@@ -776,8 +777,12 @@ void SetupBio(
 		}
 		changed->fire(*current != text);
 		const auto limit = self->isPremium() ? premiumLimit : defaultLimit;
-		const auto countLeft = limit - Ui::ComputeFieldCharacterCount(bio);
-		countdown->setText(QString::number(countLeft));
+		const auto count = Ui::ComputeFieldCharacterCount(bio);
+		const auto countLeft = limit - count;
+		countdown->setText(QString::number(
+			(countLeft < 0 || !AyuSettings::getInstance().showCharacterCounter())
+				? countLeft
+				: count));
 		countdown->setTextColorOverride(
 			countLeft < 0 ? st::boxTextFgError->c : std::optional<QColor>());
 	};

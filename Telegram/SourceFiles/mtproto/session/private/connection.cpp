@@ -364,7 +364,9 @@ void SessionTransport::connectToServer(bool afterConfig) {
 	const auto bareDc = BareDcId(_owner->_shiftedDcId);
 	_timing.directAttemptStarted = 0;
 	if (_owner->_sessionState.options->proxy.type == ProxyData::Type::None) {
-		accumulate_max(_timing.waitForConnected, _owner->_instance->connectTimeoutHint(bareDc));
+		accumulate_max(
+			_timing.waitForConnected,
+			_owner->_delegate->connectTimeoutHint(bareDc));
 		_timing.directAttemptStarted = crl::now();
 	}
 
@@ -842,7 +844,9 @@ void SessionTransport::onConnected(
 		while (learned < elapsed + elapsed / 4 && learned < kMaxConnectedTimeout) {
 			learned *= 2;
 		}
-		_owner->_instance->setConnectTimeoutHint(BareDcId(_owner->_shiftedDcId), learned);
+		_owner->_delegate->setConnectTimeoutHint(
+			BareDcId(_owner->_shiftedDcId),
+			learned);
 		_timing.waitForConnected = learned;
 	} else if (_owner->_sessionState.options->proxy.type != ProxyData::Type::None) {
 		_timing.waitForConnected = kMinConnectedTimeout;

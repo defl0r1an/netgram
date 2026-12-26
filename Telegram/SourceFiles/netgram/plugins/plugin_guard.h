@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QtCore/QJsonObject>
+
 namespace Netgram::PluginGuard {
 
 struct Finding {
@@ -45,6 +47,7 @@ struct Report {
 [[nodiscard]] bool IsBlocked(const QString &sha256);
 void MarkBlocked(const QString &sha256);
 void Unblock(const QString &sha256);
+void Inspect(const QString &path, Fn<void(QJsonObject)> done);
 void Scan(const QString &path, Fn<void(Report)> done);
 
 [[nodiscard]] QString LevelTitle(const QString &level);

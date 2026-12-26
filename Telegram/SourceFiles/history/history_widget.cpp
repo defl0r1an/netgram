@@ -7,6 +7,8 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_widget.h"
+
+#include "netgram/appearance.h"
 #include "netgram/plugins/plugins.h"
 
 #include "api/api_bot.h"
@@ -214,6 +216,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/message_sending_animation_controller.h"
 #include "ui/effects/message_sending_text_flight.h"
 #include "ui/effects/ripple_animation.h"
+#include "ui/effects/season_snow.h"
 #include "ui/effects/spoiler_mess.h"
 #include "ui/image/image.h"
 #include "ui/text/format_values.h"
@@ -457,6 +460,11 @@ HistoryWidget::HistoryWidget(
 		return _list && _list->itemTop(view) >= 0;
 	}))
 , _topShadow(this) {
+	Ui::AttachSeasonSnow(
+		this,
+		Netgram::Appearance::SnowEnabledValue(),
+		_scroll->geometryValue(),
+		_scroll->shownValue());
 	setAcceptDrops(true);
 	setVisualTabOrder(true);
 
@@ -616,6 +624,7 @@ _discuss->addClickHandler([=] { goToDiscussionGroup(); });
 		const auto weak = QPointer<QWidget>(this);
 		Netgram::Plugins::RegisterComposeField(
 			_field.data(),
+			[=] { return weak ? _history : nullptr; },
 			[=]() -> QString {
 				return (weak && _history)
 					? _field->getTextWithTags().text
@@ -648,6 +657,10 @@ _discuss->addClickHandler([=] { goToDiscussionGroup(); });
 	) | rpl::on_next([=] {
 		_aiRewrite->clearAppliedFromEditor();
 		fieldChanged();
+	}, _field->lifetime());
+	AyuSettings::getInstance().showCharacterCounterChanges(
+	) | rpl::on_next([=] {
+		checkCharsLimitation();
 	}, _field->lifetime());
 	Data::AmPremiumValue(&session()) | rpl::on_next([=] {
 		checkCharsLimitation();
@@ -11708,31 +11721,37 @@ void HistoryWidget::checkCharsCount() {
 }
 
 void HistoryWidget::checkCharsLimitation() {
-	if (!_history || !_editMsgId) {
+	if (!_history) {
 		_charsLimitation = nullptr;
 		return;
 	}
-	const auto item = session().data().message(_history->peer, _editMsgId);
-	if (!item) {
+	const auto editing = (_editMsgId != 0);
+	const auto count = _fieldCharsCountManager.count();
+	const auto display = count > 0
+		&& AyuSettings::getInstance().showCharacterCounter();
+	if (!display && !editing) {
 		_charsLimitation = nullptr;
 		return;
 	}
-	const auto hasMediaWithCaption = item->media()
+	const auto item = editing
+		? session().data().message(_history->peer, _editMsgId)
+		: nullptr;
+	const auto hasMediaWithCaption = item && item->media()
 		&& item->media()->allowsEditCaption();
 	const auto limits = Data::PremiumLimits(&session());
 	const auto maxTextSize = hasMediaWithCaption
 		? limits.captionLengthCurrent()
 		: limits.messageLengthCurrent();
-	const auto remove = _fieldCharsCountManager.count() - maxTextSize;
-	if (remove > 0) {
+	const auto remove = count - maxTextSize;
+	if (display || (editing && remove > 0)) {
 		if (!_charsLimitation) {
 			_charsLimitation = base::make_unique_q<CharactersLimitLabel>(
 				this,
 				_send.get(),
 				style::al_bottom);
-			_charsLimitation->show();
+			_charsLimitation->showOn(_send->shownValue());
 		}
-		_charsLimitation->setLeft(remove);
+		_charsLimitation->setLeft((editing && remove > 0) ? remove : -count);
 	} else {
 		_charsLimitation = nullptr;
 	}

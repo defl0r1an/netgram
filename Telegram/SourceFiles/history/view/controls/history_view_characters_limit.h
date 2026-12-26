@@ -9,7 +9,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "ui/widgets/labels.h"
 
+namespace Ui {
+class InputField;
+} // namespace Ui
+
 namespace HistoryView::Controls {
+
+void InstallTextCounter(not_null<Ui::InputField*> field);
 
 class CharactersLimitLabel final : public Ui::FlatLabel {
 public:
@@ -22,6 +28,7 @@ public:
 	void setLeft(int value);
 
 private:
+	bool _initialized = false;
 	int _lastValue = 0;
 	not_null<Ui::RpWidget*> _widgetToAlign;
 	Fn<void(int, const QRect &)> _position;

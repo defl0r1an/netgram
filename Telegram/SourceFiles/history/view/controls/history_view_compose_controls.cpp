@@ -3502,6 +3502,7 @@ void ComposeControls::initField() {
 	_field->setMaxHeight(st::historyComposeFieldMaxHeight);
 	Netgram::Plugins::RegisterComposeField(
 		_field.get(),
+		[=] { return _history; },
 		[=]() -> QString {
 			return _history ? _field->getTextWithTags().text : QString();
 		},
@@ -3549,6 +3550,10 @@ void ComposeControls::initField() {
 		updateAiButtonVisibility();
 		updateSendAsFileVisibility();
 		updateExpandButtonVisibility();
+	}, _field->lifetime());
+	AyuSettings::getInstance().showCharacterCounterChanges(
+	) | rpl::on_next([=] {
+		checkCharsLimitation();
 	}, _field->lifetime());
 	Data::AmPremiumValue(&session()) | rpl::on_next([=] {
 		checkCharsLimitation();
@@ -7216,33 +7221,38 @@ TextWithEntities ComposeControls::prepareTextForEditMsg() const {
 }
 
 void ComposeControls::checkCharsLimitation() {
-	if (!_history || !isEditingMessage()) {
+	if (!_history) {
 		_charsLimitation = nullptr;
 		return;
 	}
-	const auto item = _history->owner().message(_header->editMsgId());
-	if (!item) {
+	const auto editing = isEditingMessage();
+	const auto count = _fieldCharsCountManager.count();
+	const auto display = count > 0
+		&& AyuSettings::getInstance().showCharacterCounter();
+	if (!display && !editing) {
 		_charsLimitation = nullptr;
 		return;
 	}
-	const auto hasMediaWithCaption = item->media()
+	const auto item = editing
+		? _history->owner().message(_header->editMsgId())
+		: nullptr;
+	const auto hasMediaWithCaption = item && item->media()
 		&& item->media()->allowsEditCaption();
 	const auto limits = Data::PremiumLimits(&session());
 	const auto maxTextSize = hasMediaWithCaption
 		? limits.captionLengthCurrent()
 		: limits.messageLengthCurrent();
-	const auto remove = Ui::ComputeFieldCharacterCount(_field)
-		- maxTextSize;
-	if (remove > 0) {
+	const auto remove = count - maxTextSize;
+	if (display || (editing && remove > 0)) {
 		if (!_charsLimitation) {
 			using namespace Controls;
 			_charsLimitation = base::make_unique_q<CharactersLimitLabel>(
 				_wrap.get(),
 				_send.get(),
 				style::al_bottom);
-			_charsLimitation->show();
+			_charsLimitation->showOn(_send->shownValue());
 		}
-		_charsLimitation->setLeft(remove);
+		_charsLimitation->setLeft((editing && remove > 0) ? remove : -count);
 	} else {
 		_charsLimitation = nullptr;
 	}

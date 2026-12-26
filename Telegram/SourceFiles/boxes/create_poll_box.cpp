@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "boxes/create_poll_box.h"
+#include "ayu/ayu_settings.h"
 
 #include "apiwrap.h"
 #include "base/qt/qt_key_modifiers.h"
@@ -316,15 +317,19 @@ not_null<Ui::FlatLabel*> CreateWarningLabel(
 		QString(),
 		st::createPollWarning);
 	result->setAttribute(Qt::WA_TransparentForMouseEvents);
-	field->changes(
+	rpl::merge(
+		field->changes(),
+		AyuSettings::getInstance().showCharacterCounterValue() | rpl::to_empty
 	) | rpl::on_next([=] {
 		Ui::PostponeCall(crl::guard(field, [=] {
-			const auto length = field->getLastText().size();
+			const auto length = Ui::ComputeFieldCharacterCount(field);
 			const auto value = valueLimit - length;
-			const auto shown = (value < warnLimit)
-				&& (field->height() > st::createPollOptionField.heightMin);
+			const auto counter = AyuSettings::getInstance().showCharacterCounter();
+			const auto shown = (counter && length > 0)
+				|| (value < warnLimit
+					&& field->height() > st::createPollOptionField.heightMin);
 			if (value >= 0) {
-				result->setText(QString::number(value));
+				result->setText(QString::number(counter ? length : value));
 			} else {
 				constexpr auto kMinus = QChar(0x2212);
 				result->setMarkedText(Ui::Text::Colorized(
@@ -405,7 +410,7 @@ Options::Option::Option(
 , _widgetDropCallback(std::move(widgetDropCallback))
 , _media(std::make_shared<PollMediaState>()) {
 	InitField(outer, _field, session);
-	_field->setMaxLength(kOptionLimit + kErrorLimit);
+	_field->setMaxLength(2 * kOptionLimit + kErrorLimit);
 	_field->show();
 	if (_fieldDropCallback) {
 		_fieldDropCallback(_field, _media);
@@ -514,6 +519,11 @@ void Options::Option::createWarning() {
 	using namespace rpl::mappers;
 
 	const auto field = this->field();
+	AyuSettings::getInstance().showCharacterCounterValue(
+	) | rpl::on_next([=](bool counter) {
+		const auto extra = counter ? st::createPollWarning.style.font->width(u"−999 "_q) : 0;
+		field->setAdditionalMargins({ 0, 0, extra, 0 });
+	}, field->lifetime());
 	const auto warning = CreateWarningLabel(
 		field,
 		field,
@@ -521,12 +531,14 @@ void Options::Option::createWarning() {
 		kWarnOptionLimit);
 	rpl::combine(
 		field->sizeValue(),
-		warning->sizeValue()
-	) | rpl::on_next([=](QSize size, QSize label) {
+		warning->sizeValue(),
+		AyuSettings::getInstance().showCharacterCounterValue()
+	) | rpl::on_next([=](QSize size, QSize label, bool counter) {
+		const auto right = counter
+			? field->st().textMargins.right()
+			: st::createPollWarningPosition.x();
 		warning->moveToLeft(
-			(size.width()
-				- label.width()
-				- st::createPollWarningPosition.x()),
+			(size.width() - label.width() - right),
 			(size.height()
 				- label.height()
 				- st::createPollWarningPosition.y()),
@@ -575,7 +587,7 @@ bool Options::Option::isGood() const {
 }
 
 bool Options::Option::isTooLong() const {
-	return (field()->getLastText().size() > kOptionLimit);
+	return (Ui::ComputeFieldCharacterCount(field()) > kOptionLimit);
 }
 
 bool Options::Option::isCorrect() const {
@@ -1365,7 +1377,7 @@ not_null<Ui::InputField*> CreatePollBox::setupQuestion(
 			tr::lng_polls_create_question_placeholder()),
 		st::createPollFieldPadding
 			+ QMargins(0, 0, st::defaultComposeFiles.emoji.inner.width, 0));
-	question->setMaxLength(kQuestionLimit + kErrorLimit);
+	question->setMaxLength(2 * kQuestionLimit + kErrorLimit);
 	question->setSubmitSettings(Ui::InputField::SubmitSettings::Both);
 
 	{
@@ -1525,7 +1537,7 @@ not_null<Ui::InputField*> CreatePollBox::setupSolution(
 			Ui::InputField::kTagCode,
 			Ui::InputField::kTagSpoiler,
 		});
-	solution->setMaxLength(kSolutionLimit + kErrorLimit);
+	solution->setMaxLength(2 * kSolutionLimit + kErrorLimit);
 
 	const auto warning = CreateWarningLabel(
 		inner,
@@ -3163,7 +3175,7 @@ object_ptr<Ui::RpWidget> CreatePollBox::setupContent() {
 
 	const auto isValidQuestion = [=] {
 		const auto text = question->getLastText().trimmed();
-		return !text.isEmpty() && (text.size() <= kQuestionLimit);
+		return !text.isEmpty() && (Ui::ComputeRealUnicodeCharactersCount(text) <= kQuestionLimit);
 	};
 	question->submits(
 	) | rpl::on_next([=] {
@@ -3265,7 +3277,8 @@ object_ptr<Ui::RpWidget> CreatePollBox::setupContent() {
 			state->error &= ~Error::Correct;
 		}
 		if (quiz->toggled()
-			&& solution->getLastText().trimmed().size() > kSolutionLimit) {
+			&& Ui::ComputeRealUnicodeCharactersCount(
+				solution->getLastText().trimmed()) > kSolutionLimit) {
 			state->error |= Error::Solution;
 		} else {
 			state->error &= ~Error::Solution;

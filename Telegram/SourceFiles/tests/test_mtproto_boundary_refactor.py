@@ -219,6 +219,56 @@ def test_instance_and_session_use_runtime_gateway_for_app_facade():
                 f"{token}")
 
 
+def test_connection_checks_use_runtime_and_session_delegate():
+    runtime = read(RUNTIME_CPP)
+    session = read(SESSION_CPP)
+    delegate = read(SESSION_DELEGATE_H)
+    private = read_session_private_sources()
+    instance = read(INSTANCE_H)
+
+    assert ".watchConnectionChecks =" in runtime
+    assert "platformIntegration().connectionCheckRequests(" in runtime
+    assert "_delegate->runtimeEnvironment().app()" in session
+    assert "!_delegate->isKeysDestroyer() && app.watchConnectionChecks" in session
+    assert "captured->checkConnection();" in session
+    for method in ("connectTimeoutHint(", "setConnectTimeoutHint("):
+        assert method in delegate
+        assert "_delegate->" + method in private
+        assert method not in instance
+
+
+def test_delayed_answers_after_sleep_keep_clock_and_complete_requests():
+    source = read(MTPROTO_DIR / "session" / "private" / "receive.cpp")
+    delayed = function_body(source, "bool IsDelayedAnswer(")
+    assert "lag <= kMaxServerTimeLag" in delayed
+    assert "base::unixtime::mtproto_msg_id() >> 32" in delayed
+    assert "int64(requestMsgId >> 32)" in delayed
+    assert "lag <= idTime - waitStart + kMaxServerTimeLag" in delayed
+    receive = function_body(source, "SessionMessageHandler::handleReceived(")
+    assert "int64(clientTime) - serverTime" in receive
+    assert "(lag < -60) || (lag > kMaxServerTimeLag)" in receive
+    assert "else if (serverTime > clientTime)" in receive
+
+    for handler, request_id, lookup, correction in (
+            ("handleBadServerSalt", "resendId", "wasSent(resendId)",
+             "base::unixtime::update(info.serverTime)"),
+            ("handleMsgsStateInfo", "reqMsgId", "stateAndResendRequests.find",
+             "correctUnixtimeWithBadLocal(info.serverTime)"),
+            ("requestsFixTimeSalt", "id.v", "wasSent(id.v)",
+             "correctUnixtimeWithBadLocal(info.serverTime)")):
+        body = function_body(source, "SessionMessageHandler::" + handler + "(")
+        guard = f"if (!IsDelayedAnswer({request_id}, info.serverTime))"
+        assert body.index(lookup) < body.index(guard)
+        assert body.count(correction) == 1
+        assert correction in function_body(body, guard)
+        assert "sessionSalt =" not in function_body(body, guard)
+
+    acks = function_body(source, "SessionMessageHandler::handleMsgsAck(")
+    assert "msgId == info.outerMsgId" in acks
+    assert acks.index("<= kMaxServerTimeLag") < acks.index("correctUnixtimeByFastRequest(")
+    assert acks.index("correctUnixtimeByFastRequest(") < acks.index("requestsAcked(ids)")
+
+
 def test_on_error_default_is_split_into_helpers():
     cmake = read(CMAKE)
     instance = read(INSTANCE_CPP)
@@ -382,6 +432,8 @@ if __name__ == "__main__":
     test_lower_mtproto_layers_do_not_include_app_facade()
     test_proxy_reporting_and_control_plane_do_not_accept_instance()
     test_instance_and_session_use_runtime_gateway_for_app_facade()
+    test_connection_checks_use_runtime_and_session_delegate()
+    test_delayed_answers_after_sleep_keep_clock_and_complete_requests()
     test_on_error_default_is_split_into_helpers()
     test_session_callbacks_are_hidden_behind_delegate()
     test_sources_that_call_instance_main_dc_include_instance_header()

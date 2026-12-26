@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/weak_ptr.h"
 
+#include <QtCore/QCache>
 #include <QtGui/QImage>
 #include <QtGui/QColor>
 
@@ -51,10 +52,41 @@ struct PeerUserpicView {
 
 	QImage cached;
 	std::shared_ptr<QImage> cloud;
+	qint64 sourceKey = 0;
+	int cachedDpr = 0;
 	base::weak_ptr<const EmptyUserpic> empty;
 	uint32 paletteVersion : 30 = 0;
 	uint32 shape : 2 = 0;
 	uint8 ayuState = 0xFF;
+};
+
+// Only static profile pictures. Keep the decoded source alive between visits
+// and charge both images to a per-account LRU budget.
+class ProfileUserpics final {
+public:
+	struct Key {
+		quint64 peer = 0;
+		qint64 source = 0;
+		int pixels = 0;
+		int dpr = 0;
+		PeerUserpicShape shape = PeerUserpicShape::Auto;
+		uint8 corners = 0;
+
+		bool operator==(const Key &) const = default;
+	};
+
+	[[nodiscard]] QImage lookup(const Key &key) const;
+	void remember(const Key &key, std::shared_ptr<QImage> cloud, QImage rendered);
+	void forget(quint64 peer);
+
+private:
+	struct Entry {
+		Key key;
+		std::shared_ptr<QImage> cloud;
+		QImage rendered;
+	};
+	static constexpr auto kMaxBytes = 4 * 1024 * 1024;
+	QCache<quint64, Entry> _entries{ kMaxBytes };
 };
 
 [[nodiscard]] bool PeerUserpicLoading(const PeerUserpicView &view);

@@ -71,6 +71,7 @@ public:
 		const MTPDmonoForumDialog &dialog,
 		not_null<HistoryItem*> topItem);
 	void readTillEnd();
+	void readTillEndLocally();
 	void requestChatListMessage();
 	void setRestorePinnedWhenNonEmpty(bool restore);
 

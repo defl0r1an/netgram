@@ -125,7 +125,9 @@ TaskbarButtons::TaskbarButtons(not_null<ITaskbarList3*> taskbar, HWND window)
 		const auto type = state.id.type();
 		return (type == AudioMsgId::Type::Song)
 			|| (type == AudioMsgId::Type::Voice);
-	}) | rpl::on_next([=](const TrackState &) {
+	}) | rpl::map([](const TrackState &state) {
+		return std::pair(state.id, state.state);
+	}) | rpl::distinct_until_changed() | rpl::on_next([=] {
 		updateFromPlayer();
 	}, _lifetime);
 
@@ -169,13 +171,13 @@ void TaskbarButtons::refreshTheme() {
 }
 
 void TaskbarButtons::scheduleApply() {
-	if (_applyScheduled) {
+	if (_applyScheduled || _themeApplyTimer.isActive()) {
 		return;
 	}
 	_applyScheduled = true;
 	crl::on_main(this, [=] {
 		_applyScheduled = false;
-		if (!_taskbarReady) {
+		if (!_taskbarReady || _themeApplyTimer.isActive()) {
 			return;
 		}
 		const auto state = currentState();

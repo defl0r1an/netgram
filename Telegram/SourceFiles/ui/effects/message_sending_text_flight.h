@@ -97,6 +97,7 @@ private:
 	int _bandTop = 0;
 	int _bandBottom = 0;
 	float64 _progress = 0.;
+	bool _finishing = false;
 	Animations::Simple _animation;
 	base::Timer _giveUpTimer;
 	rpl::event_stream<> _destroyRequests;

@@ -936,6 +936,12 @@ void AyuSettings::setHideNotificationCounters(bool val) {
 	save();
 }
 
+void AyuSettings::setShowCharacterCounter(bool val) {
+	if (_showCharacterCounter.current() == val) return;
+	_showCharacterCounter = val;
+	save();
+}
+
 void AyuSettings::setHideNotificationBadge(bool val) {
 	if (_hideNotificationBadge.current() == val) return;
 	_hideNotificationBadge = val;
@@ -1145,6 +1151,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"showStreamerToggleInTray", s._showStreamerToggleInTray.current()},
 		{"monoFont", s._monoFont.current()},
 		{"hideNotificationCounters", s._hideNotificationCounters.current()},
+		{"showCharacterCounter", s._showCharacterCounter.current()},
 		{"hideNotificationBadge", s._hideNotificationBadge.current()},
 		{"hideAllChatsFolder", s._hideAllChatsFolder.current()},
 		{"channelBottomButton", s._channelBottomButton.current()},
@@ -1249,6 +1256,7 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._showStreamerToggleInTray = j.value("showStreamerToggleInTray", defaults._showStreamerToggleInTray.current());
 	s._monoFont = j.value("monoFont", defaults._monoFont.current());
 	s._hideNotificationCounters = j.value("hideNotificationCounters", defaults._hideNotificationCounters.current());
+	s._showCharacterCounter = j.value("showCharacterCounter", defaults._showCharacterCounter.current());
 	s._hideNotificationBadge = j.value("hideNotificationBadge", defaults._hideNotificationBadge.current());
 	s._hideAllChatsFolder = j.value("hideAllChatsFolder", defaults._hideAllChatsFolder.current());
 	s._channelBottomButton = j.value("channelBottomButton", defaults._channelBottomButton.current());

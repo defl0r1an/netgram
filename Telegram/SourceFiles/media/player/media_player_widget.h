@@ -106,13 +106,12 @@ private:
 	bool hasPlaybackSpeedControl() const;
 	void updateVolumeToggleIcon();
 
-	void checkForTypeChange();
 	void setType(AudioMsgId::Type type);
 	void handleSongUpdate(const TrackState &state);
 	void handleSongChange();
 	void handlePlaylistUpdate();
 
-	void updateTimeText(const TrackState &state);
+	void updateTimeText(const TrackState &state, bool loading, float64 progress);
 	void updateTimeLabel();
 	void markOver(bool over);
 
@@ -127,6 +126,10 @@ private:
 	crl::time _seekPositionMs = -1;
 	crl::time _lastDurationMs = 0;
 	QString _time;
+	qint64 _timeValue = -1;
+	bool _timeLoading = false;
+	std::optional<bool> _showPause;
+	std::optional<std::pair<bool, bool>> _playlistButtons;
 
 	// We display all the controls according to _type.
 	// We switch to Type::Voice if a voice/video message is played.
@@ -140,6 +143,7 @@ private:
 	Fn<void(not_null<const HistoryItem*>)> _showItemCallback;
 
 	bool _labelsOver = false;
+	bool _playlistOver = false;
 	bool _labelsDown = false;
 	rpl::event_stream<bool> _togglePlaylistRequests;
 	bool _narrow = false;

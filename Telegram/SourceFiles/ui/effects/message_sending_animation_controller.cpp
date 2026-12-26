@@ -46,7 +46,9 @@ public:
 		not_null<RpWidget*> parent,
 		not_null<Window::SessionController*> controller,
 		MessageSendingAnimationFrom &&fromInfo,
-		MessageSendingAnimationController::SendingInfoTo &&to);
+		MessageSendingAnimationController::SendingInfoTo &&to,
+		QRect innerGeometry,
+		QRect contentRect);
 
 	[[nodiscard]] rpl::producer<> destroyRequests() const;
 
@@ -59,8 +61,9 @@ private:
 	void createSurrounding();
 	void createBubble();
 	HistoryView::Element *maybeView() const;
-	bool checkView(HistoryView::Element *currentView) const;
-	void drawContent(QPainter &p, float64 progress) const;
+	bool checkView(HistoryView::Element *currentView);
+	void drawContent(QPainter &p, float64 progress);
+	void requestFinish();
 
 	const not_null<Window::SessionController*> _controller;
 	const bool _crop;
@@ -79,6 +82,7 @@ private:
 	} _bubble;
 	base::unique_qptr<Ui::RpWidget> _surrounding;
 
+	bool _finishing = false;
 	rpl::event_stream<> _destroyRequests;
 
 };
@@ -87,19 +91,16 @@ Content::Content(
 	not_null<RpWidget*> parent,
 	not_null<Window::SessionController*> controller,
 	MessageSendingAnimationFrom &&fromInfo,
-	MessageSendingAnimationController::SendingInfoTo &&to)
+	MessageSendingAnimationController::SendingInfoTo &&to,
+	QRect innerGeometry,
+	QRect contentRect)
 : RpWidget(parent)
 , _controller(controller)
 , _crop(fromInfo.crop)
 , _isText(fromInfo.type == MessageSendingAnimationFrom::Type::Text)
 , _toInfo(std::move(to))
 , _from(parent->mapFromGlobal(fromInfo.globalStartGeometry))
-, _innerContentRect(_isText
-	? [&] {
-		const auto g = maybeView()->innerGeometry();
-		return Rect(g.size()) + QMargins(0, g.top(), 0, 0);
-	}()
-	: maybeView()->media()->contentRectForReactions())
+, _innerContentRect(contentRect)
 , _minScale(!_isText
 	? float64(_from.height()) / _innerContentRect.height()
 	: 1.) {
@@ -117,7 +118,7 @@ Content::Content(
 		if (p) {
 			_to = parent->mapFromGlobal(*p);
 		} else {
-			_destroyRequests.fire({});
+			requestFinish();
 		}
 	}, lifetime());
 
@@ -128,9 +129,10 @@ Content::Content(
 
 	resize(_innerContentRect.size());
 
-	const auto innerGeometry = maybeView()->innerGeometry();
-
 	auto animationCallback = [=](float64 value) {
+		if (_finishing) {
+			return;
+		}
 		auto resultFrom = rect();
 		if (_isText) {
 			resultFrom.moveTo(
@@ -185,13 +187,7 @@ Content::Content(
 		}
 
 		if (value == 1.) {
-			const auto currentView = maybeView();
-			if (!checkView(currentView)) {
-				return;
-			}
-			const auto controller = _controller;
-			_destroyRequests.fire({});
-			controller->session().data().requestViewRepaint(currentView);
+			requestFinish();
 		}
 	};
 	animationCallback(0.);
@@ -207,15 +203,35 @@ HistoryView::Element *Content::maybeView() const {
 	return _toInfo.view();
 }
 
-bool Content::checkView(HistoryView::Element *currentView) const {
-	if (!currentView) {
+void Content::requestFinish() {
+	if (_finishing) {
+		return;
+	}
+	_finishing = true;
+	// Removing the controller entry deletes this widget and its siblings.
+	// Never do that while a QPainter is active on any of them.
+	crl::on_main(this, [=] {
+		const auto controller = _controller;
+		const auto currentView = maybeView();
 		_destroyRequests.fire({});
+		if (currentView) {
+			controller->session().data().requestViewRepaint(currentView);
+		}
+	});
+}
+
+bool Content::checkView(HistoryView::Element *currentView) {
+	if (_finishing || !currentView || (!_isText && !currentView->media())) {
+		requestFinish();
 		return false;
 	}
 	return true;
 }
 
 void Content::paintEvent(QPaintEvent *e) {
+	if (_isText || _finishing) {
+		return;
+	}
 	const auto progress = _animation.value(_animation.animating() ? 0. : 1.);
 
 	if (!_crop) {
@@ -259,7 +275,7 @@ void Content::paintEvent(QPaintEvent *e) {
 	}
 }
 
-void Content::drawContent(QPainter &p, float64 progress) const {
+void Content::drawContent(QPainter &p, float64 progress) {
 	const auto scale = anim::interpolateF(_minScale, 1., progress);
 
 	p.translate(
@@ -488,15 +504,21 @@ auto MessageSendingAnimationController::startAnimation(
 		SendingTarget &&target,
 		bool textFlightOnly)
 -> std::optional<MessageSendingReveal> {
+	const auto view = target.view ? target.view() : nullptr;
+	if (!view) {
+		return std::nullopt;
+	}
+	const auto item = view->data();
 	if (anim::Disabled()
-		|| PowerSaving::On(PowerSaving::Flag::kChatEffects)) {
-		dropPendingSnapshot(target.view()->data());
+		|| PowerSaving::On(PowerSaving::Flag::kChatEffects)
+		|| !target.globalTopLeft
+		|| !target.paintContext
+		|| _processing.contains(item)) {
+		dropPendingSnapshot(item);
 		return std::nullopt;
 	}
 	auto to = TrackTarget(std::move(target));
 	const auto container = _controller->content();
-	const auto view = to.view();
-	const auto item = view->data();
 
 	const auto it = _itemSendPending.find(item->fullId().msg);
 	if (it == end(_itemSendPending)) {
@@ -534,11 +556,27 @@ auto MessageSendingAnimationController::startAnimation(
 		return std::nullopt;
 	}
 
+	const auto current = to.view();
+	const auto text = from.type == MessageSendingAnimationFrom::Type::Text;
+	if (!current
+		|| current != view
+		|| (!text && (!current->media() || from.globalStartGeometry.isEmpty()))) {
+		return std::nullopt;
+	}
+	const auto geometry = current->innerGeometry();
+	const auto contentRect = text
+		? Rect(geometry.size()) + QMargins(0, geometry.top(), 0, 0)
+		: current->media()->contentRectForReactions();
+	if (geometry.isEmpty() || contentRect.isEmpty()) {
+		return std::nullopt;
+	}
 	auto content = base::make_unique_q<Content>(
 		container,
 		_controller,
 		std::move(from),
-		std::move(to));
+		std::move(to),
+		geometry,
+		contentRect);
 
 	content->destroyRequests(
 	) | rpl::on_next([=] {

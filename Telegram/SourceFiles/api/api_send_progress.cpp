@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "netgram/chat_privacy.h"
 #include "api/api_send_progress.h"
 
 #include "main/main_session.h"
@@ -125,11 +126,7 @@ void SendProgressManager::send(const Key &key, int progress) {
 		return;
 	}
 
-	// netgram sendUploadProgress
-	const auto &ghost = AyuSettings::ghost(_session);
-	if (!ghost.sendUploadProgress())
-	{
-		DEBUG_LOG(("[netgram] Don't send upload progress"));
+	if (!Netgram::Privacy::SendActivity(key.history->peer)) {
 		return;
 	}
 

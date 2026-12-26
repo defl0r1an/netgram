@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "netgram/chat_privacy.h"
+
 #include "data/notify/data_peer_notify_settings.h"
 #include "data/data_authorization.h"
 #include "data/data_auto_download.h"
@@ -128,6 +130,20 @@ public:
 		PeerId monoforumPeerId,
 		MsgId msgId);
 
+	[[nodiscard]] Netgram::Privacy::ChatRules chatRules(PeerId peerId) const {
+		const auto i = _chatRules.find(peerId);
+		return (i == _chatRules.end())
+			? Netgram::Privacy::ChatRules()
+			: i->second;
+	}
+	void setChatRules(PeerId peerId, Netgram::Privacy::ChatRules rules) {
+		if (rules.pack()) {
+			_chatRules[peerId] = rules;
+		} else {
+			_chatRules.remove(peerId);
+		}
+	}
+
 	[[nodiscard]] qint32 subsectionTabsMode(PeerId peerId) const;
 	void setSubsectionTabsMode(PeerId peerId, qint32 mode);
 
@@ -233,6 +249,7 @@ private:
 	rpl::variable<bool> _archiveCollapsed = false;
 	rpl::variable<bool> _archiveInMainMenu = false;
 	base::flat_map<ThreadId, MsgId> _hiddenPinnedMessages;
+	base::flat_map<PeerId, Netgram::Privacy::ChatRules> _chatRules;
 	base::flat_map<PeerId, qint32> _subsectionTabsModes;
 	base::flat_map<Data::DefaultNotify, ushort> _ringtoneDefaultVolumes;
 	base::flat_map<ThreadId, ushort> _ringtoneVolumes;

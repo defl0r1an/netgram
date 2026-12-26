@@ -61,6 +61,7 @@ struct RuntimeStorageGateway final {
 struct RuntimeAppGateway final {
 	Fn<void()> refreshGlobalProxy;
 	Fn<void()> badMtprotoConfigurationError;
+	Fn<void(Fn<void()>, rpl::lifetime&)> watchConnectionChecks;
 };
 
 struct RuntimeDiagnosticsGateway final {

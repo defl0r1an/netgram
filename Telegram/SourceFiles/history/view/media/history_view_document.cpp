@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/media/history_view_document.h"
+#include "netgram/chat_privacy.h"
 
 #include "api/api_transcribes.h"
 #include "apiwrap.h"
@@ -588,8 +589,7 @@ Document::Document(
 		} else if (!_parent->data()->out()) {
 			const auto &data = &_parent->data()->history()->owner();
 			setDocumentLinks(_data, realParent, [=] {
-				const auto &settings = AyuSettings::getInstance();
-				if (!settings.saveDeletedMessages()) {
+				if (!Netgram::Privacy::UseGlobalMediaRetention(_parent->data()->history()->peer)) {
 					_openl = nullptr;
 				}
 

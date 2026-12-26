@@ -3064,65 +3064,83 @@ void TopBar::paintUserpic(QPainter &p, const QRect &geometry) {
 			return;
 		}
 	}
-	const auto key = _peer->userpicUniqueKey(_userpicView);
+	const auto photoPeer = _peer->userpicPaintingPeer();
+	const auto key = photoPeer->userpicUniqueKey(_userpicView);
 	const auto ayuState = AyuUserpic::PackedState();
 	const auto overlayActive = _uploadOverlay && _uploadOverlay->shown();
-	const auto awaitingCloud = _waitingUserpicCloudLoad
-		&& !_peer->userpicCloudImage(_userpicView);
+	const auto cloud = photoPeer->userpicCloudImage(_userpicView);
+	const auto awaitingCloud = _waitingUserpicCloudLoad && !cloud;
+	const auto scaled = st::infoProfileTopBarPhotoSize * style::DevicePixelRatio();
+	const auto variant = Ui::ProfileUserpics::Key{
+		.peer = _peer->id.value,
+		.source = cloud ? cloud->cacheKey() : qint64(0),
+		.pixels = scaled,
+		.dpr = style::DevicePixelRatio(),
+		.shape = (_source == Source::Community)
+			? Ui::PeerUserpicShape::Forum
+			: _peer->userpicShape(),
+		.corners = ayuState,
+	};
+	const auto palette = cloud ? 0 : int(style::PaletteVersion());
 	if (!overlayActive
 		&& !awaitingCloud
-		&& (_userpicUniqueKey != key || _userpicAyuState != ayuState)) {
+		&& (_userpicUniqueKey != key
+			|| _profilePhotoKey != variant
+			|| _emptyPhotoPalette != palette)) {
 		_waitingUserpicCloudLoad = false;
 		_userpicUniqueKey = key;
-		_userpicAyuState = ayuState;
-		const auto fullSize = st::infoProfileTopBarPhotoSize;
-		const auto scaled = fullSize * style::DevicePixelRatio();
-		auto image = QImage();
-		if (const auto broadcast = _peer->monoforumBroadcast()) {
-			const auto ayuOverride = AyuUserpic::ShouldOverrideShape(
-				Ui::PeerUserpicShape::Monoforum);
-			image = PeerData::GenerateUserpicImage(
-				broadcast,
-				_userpicView,
-				scaled,
-				ayuOverride
+		_profilePhotoKey = variant;
+		_emptyPhotoPalette = palette;
+		auto &photos = _peer->owner().profileUserpics();
+		auto image = photos.lookup(variant);
+		if (image.isNull()) {
+			if (const auto broadcast = _peer->monoforumBroadcast()) {
+				const auto ayuOverride = AyuUserpic::ShouldOverrideShape(
+					Ui::PeerUserpicShape::Monoforum);
+				image = PeerData::GenerateUserpicImage(
+					broadcast,
+					_userpicView,
+					scaled,
+					ayuOverride
+						? std::optional<int>(
+							AyuUserpic::ComputeRadius(scaled))
+						: std::optional<int>(0));
+				if (!ayuOverride) {
+					if (_monoforumMask.size() != QSize(scaled, scaled)) {
+						_monoforumMask = Ui::MonoforumShapeMask(Size(scaled));
+					}
+					constexpr auto kFormat = QImage::Format_ARGB32_Premultiplied;
+					if (image.format() != kFormat) {
+						image = std::move(image).convertToFormat(kFormat);
+					}
+					auto q = QPainter(&image);
+					q.setCompositionMode(
+						QPainter::CompositionMode_DestinationIn);
+					q.drawImage(
+						Rect(image.size() / image.devicePixelRatio()),
+						_monoforumMask);
+					q.end();
+				}
+			} else {
+				const auto radius = (_source == Source::Community)
 					? std::optional<int>(
-						AyuUserpic::ComputeRadius(scaled))
-					: std::optional<int>(0));
-			if (!ayuOverride) {
-				if (_monoforumMask.isNull()) {
-					_monoforumMask = Ui::MonoforumShapeMask(Size(scaled));
-				}
-				constexpr auto kFormat = QImage::Format_ARGB32_Premultiplied;
-				if (image.format() != kFormat) {
-					image = std::move(image).convertToFormat(kFormat);
-				}
-				auto q = QPainter(&image);
-				q.setCompositionMode(
-					QPainter::CompositionMode_DestinationIn);
-				q.drawImage(
-					Rect(image.size() / image.devicePixelRatio()),
-					_monoforumMask);
-				q.end();
+						AyuUserpic::ShouldOverrideShape(
+							Ui::PeerUserpicShape::Forum)
+							? AyuUserpic::ComputeRadius(scaled)
+							: int(
+								scaled
+								* Ui::ForumUserpicRadiusMultiplier()))
+					: std::nullopt;
+				image = PeerData::GenerateUserpicImage(
+					_peer,
+					_userpicView,
+					scaled,
+					radius);
 			}
-		} else {
-			const auto radius = (_source == Source::Community)
-				? std::optional<int>(
-					AyuUserpic::ShouldOverrideShape(
-						Ui::PeerUserpicShape::Forum)
-						? AyuUserpic::ComputeRadius(scaled)
-						: int(
-							scaled
-							* Ui::ForumUserpicRadiusMultiplier()))
-				: std::nullopt;
-			image = PeerData::GenerateUserpicImage(
-				_peer,
-				_userpicView,
-				scaled,
-				radius);
+			image.setDevicePixelRatio(style::DevicePixelRatio());
+			photos.remember(variant, _userpicView.cloud, image);
 		}
 		_cachedUserpic = std::move(image);
-		_cachedUserpic.setDevicePixelRatio(style::DevicePixelRatio());
 	}
 	if (_communityEffect) {
 		Ui::PaintCommunityUserpicEffect(

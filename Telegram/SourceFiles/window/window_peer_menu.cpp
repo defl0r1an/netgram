@@ -362,6 +362,7 @@ private:
 	void addDirectMessages();
 	void addToggleTopicClosed();
 	void addHideTopic();
+	void addChatPrivacy();
 	void addHiddenTopics();
 	void addExportChat();
 	void addTranslate();
@@ -1967,6 +1968,7 @@ void Filler::fillChatsListActions() {
 	addNewMembers();
 	addBoostChat();
 	addVideoChat();
+	addChatPrivacy();
 	addHiddenTopics();
 	addExportChat();
 	_addAction(PeerMenuCallback::Args{ .isSeparator = true });
@@ -1987,6 +1989,60 @@ void Filler::addHideTopic() {
 		if (const auto topic = weak.get()) {
 			topic->forum()->setTopicHidden(topic->rootId(), true);
 		}
+	}, &st::menuIconStealth);
+}
+
+void Filler::addChatPrivacy() {
+	if (!_peer || _peer->isSelf() || _sublist) {
+		return;
+	}
+	const auto weak = base::make_weak(_controller.get());
+	const auto id = _peer->id;
+	const auto current = _peer->session().settings().chatRules(id);
+	const auto label = tr::lng_netgram_privacy_chat(tr::now)
+		+ (current.pack() ? u" •"_q : QString());
+	_addAction(label, [=] {
+		const auto controller = weak.get();
+		if (!controller) {
+			return;
+		}
+		controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+			using Rule = Netgram::Privacy::Rule;
+			box->setTitle(tr::lng_netgram_privacy_chat());
+			box->setMaxHeight(st::boxMaxListHeight);
+			const auto add = [&](rpl::producer<QString> title, Rule value) {
+				box->addRow(object_ptr<Ui::FlatLabel>(
+					box, std::move(title), st::boxLabel), st::boxRowPadding);
+				const auto group = std::make_shared<Ui::RadiobuttonGroup>(int(value));
+				const auto option = [&](Rule rule, const QString &text) {
+					box->addRow(object_ptr<Ui::Radiobutton>(
+						box, group, int(rule), text), st::boxRowPadding);
+				};
+				option(Rule::Inherit, tr::lng_netgram_privacy_inherit(tr::now));
+				option(Rule::Allow, tr::lng_netgram_privacy_on(tr::now));
+				option(Rule::Block, tr::lng_netgram_privacy_off(tr::now));
+				return group;
+			};
+			const auto read = add(tr::lng_netgram_privacy_read(), current.read);
+			const auto typing = add(tr::lng_netgram_privacy_typing(), current.typing);
+			const auto deleted = add(tr::lng_netgram_privacy_deleted(), current.deleted);
+			box->addRow(object_ptr<Ui::FlatLabel>(
+				box, tr::lng_netgram_privacy_detail(), st::boxLabel), st::boxRowPadding);
+			box->addButton(tr::lng_settings_save(), [=] {
+				if (const auto strong = weak.get()) {
+					auto &session = strong->session();
+					session.settings().setChatRules(id, {
+						.read = Rule(read->current()),
+						.typing = Rule(typing->current()),
+						.deleted = Rule(deleted->current()),
+					});
+					session.saveSettingsDelayed();
+					session.saveSettingsNowIfNeeded();
+				}
+				box->closeBox();
+			});
+			box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+		}));
 	}, &st::menuIconStealth);
 }
 
@@ -2060,6 +2116,7 @@ void Filler::fillContextMenuActions(Fn<void()> selectChat) {
 	}
 	addToggleMuteSubmenu(false);
 	addToggleUnreadMark();
+	addChatPrivacy();
 	addToggleTopicClosed();
 	addHideTopic();
 	addToggleFolder();
@@ -2099,6 +2156,7 @@ void Filler::fillSearchResultMenuActions() {
 
 void Filler::fillHistoryActions() {
 	addToggleMuteSubmenu(true);
+	addChatPrivacy();
 	AyuUi::AddAyuGramActions(_peer, _thread, _controller, _addAction);
 	addCreateTopic();
 	addInfo();
@@ -2171,6 +2229,7 @@ void Filler::fillProfileActions() {
 }
 
 void Filler::fillRepliesActions() {
+	addChatPrivacy();
 	AyuUi::AddAyuGramActions(_peer, _thread, _controller, _addAction);
 	if (_topic) {
 		addInfo();

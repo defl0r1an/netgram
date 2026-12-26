@@ -11,6 +11,7 @@
 #include "base/algorithm.h"
 #include "base/assertion.h"
 
+#include <utility>
 #include <vector>
 
 namespace style {
@@ -58,6 +59,9 @@ public:
 	MonoIcon(const MonoIcon &other, const style::palette &palette);
 	MonoIcon(const IconMask *mask, Color color, QMargins padding);
 
+	[[nodiscard]] const IconMask *mask() const {
+		return _mask;
+	}
 	void reset() const;
 	[[nodiscard]] int width() const;
 	[[nodiscard]] int height() const;
@@ -105,6 +109,7 @@ private:
 	mutable QPixmap _pixmap; // for pixmaps
 	mutable QSize _size; // for rects
 	mutable uint32 _pixmapColorKey = 0;
+	mutable uint32 _maskGeneration = 0;
 	// withPalette() copies colorize privately, off the shared pixmap cache.
 	bool _ownPixmap = false;
 
@@ -122,6 +127,9 @@ public:
 	IconData(const IconData &other, const style::palette &palette);
 	~IconData();
 
+	[[nodiscard]] const IconMask *singleMask() const {
+		return (_parts.size() == 1) ? _parts.front().mask() : nullptr;
+	}
 	void reset() {
 		for (const auto &part : _parts) {
 			part.reset();
@@ -228,6 +236,9 @@ public:
 
 	bool empty() const {
 		return _data->empty();
+	}
+	[[nodiscard]] const IconMask *singleMask() const {
+		return _data ? _data->singleMask() : nullptr;
 	}
 	void reset() const {
 		if (_data) {
@@ -393,6 +404,9 @@ private:
 
 };
 
+// Only single-layer masks can be replaced. Geometry and palette stay intact.
+[[nodiscard]] QImage OriginalIconMask(const IconMask *mask);
+void SetIconOverrides(std::vector<std::pair<const IconMask*, QImage>> masks);
 void ResetIcons();
 void DestroyIcons();
 

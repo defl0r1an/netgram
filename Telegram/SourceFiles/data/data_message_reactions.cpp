@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "netgram/chat_privacy.h"
 #include "data/data_message_reactions.h"
 
 #include "api/api_global_privacy.h"
@@ -1509,9 +1510,9 @@ void Reactions::send(not_null<HistoryItem*> item, bool addToRecent) {
 		_sentRequests.remove(id);
 		_owner->session().api().applyUpdates(result);
 
-		const auto &ghost = AyuSettings::ghost(&_owner->session());
-		if (!ghost.sendReadMessages() && ghost.markReadAfterAction() && item) {
-			readHistory(item);
+		if (const auto current = _owner->message(id);
+				current && Netgram::Privacy::ReadAfterAction(current->history()->peer)) {
+			readHistory(current);
 		}
 	}).fail([=](const MTP::Error &error) {
 		_sentRequests.remove(id);

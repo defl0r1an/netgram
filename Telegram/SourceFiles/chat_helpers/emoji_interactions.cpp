@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "netgram/chat_privacy.h"
 #include "chat_helpers/emoji_interactions.h"
 
 #include "apiwrap.h"
@@ -118,6 +119,7 @@ void EmojiInteractions::startOutgoing(
 		.document = document,
 		.media = media,
 		.scheduledAt = now,
+		.localOnly = !Netgram::Privacy::SendActivity(item->history()->peer),
 		.index = index,
 	});
 	check(now);
@@ -297,6 +299,12 @@ void EmojiInteractions::sendAccumulatedOutgoing(
 		std::vector<Animation> &animations) {
 	Expects(!animations.empty());
 
+	const auto peer = item->history()->peer;
+	if (!Netgram::Privacy::SendActivity(peer)) {
+		for (auto &animation : animations) {
+			animation.localOnly = true;
+		}
+	}
 	const auto firstStartedAt = animations.front().startedAt;
 	const auto intervalEnd = firstStartedAt + kAccumulateDelay;
 	if (intervalEnd > now) {
@@ -309,15 +317,18 @@ void EmojiInteractions::sendAccumulatedOutgoing(
 	auto bunch = EmojiInteractionsBunch();
 	bunch.interactions.reserve(till - from);
 	for (const auto &animation : ranges::make_subrange(from, till)) {
+		if (animation.localOnly) {
+			continue;
+		}
 		bunch.interactions.push_back({
 			.index = animation.index + 1,
 			.time = (animation.startedAt - firstStartedAt) / 1000.,
 		});
 	}
 	if (bunch.interactions.empty()) {
+		animations.erase(from, till);
 		return;
 	}
-	const auto peer = item->history()->peer;
 	const auto emoji = from->emoji;
 	const auto requestId = _session->api().request(MTPmessages_SetTyping(
 		MTP_flags(0),
@@ -362,7 +373,7 @@ auto EmojiInteractions::checkAccumulated(crl::time now) -> CheckResult {
 			i = _outgoing.erase(i);
 			continue;
 		} else if (const auto firstStartedAt = animations.front().startedAt) {
-			nearest = std::min(nearest, firstStartedAt + kAccumulateDelay);
+			nearest = std::min(nearest, std::max(now + 1, firstStartedAt + kAccumulateDelay));
 			Assert(nearest > now);
 		}
 		++i;
@@ -470,6 +481,9 @@ void EmojiInteractions::setWaitingForDownload(bool waiting) {
 }
 
 void EmojiInteractions::playStarted(not_null<PeerData*> peer, QString emoji) {
+	if (!Netgram::Privacy::SendActivity(peer) || !Netgram::Privacy::SendRead(peer)) {
+		return;
+	}
 	auto &map = _playStarted[peer];
 	const auto i = map.find(emoji);
 	const auto now = crl::now();

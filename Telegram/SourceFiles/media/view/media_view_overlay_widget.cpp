@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/view/media_view_overlay_widget.h"
+#include "netgram/chat_privacy.h"
 
 #include "api/api_attached_stickers.h"
 #include "api/api_peer_photo.h"
@@ -1397,7 +1398,7 @@ void OverlayWidget::refreshTtlBadge(TimeId destroyAt) {
 						_message->history()->peer->shortName()
 					) | rpl::map(tr::rich),
 					tr::rich)
-			: AyuSettings::getInstance().saveDeletedMessages()
+			: Netgram::Privacy::UseGlobalMediaRetention(_message->history()->peer)
 			? (isVideo
 				? tr::ayu_OnceVideoMessageNote
 				: tr::ayu_OncePhotoMessageNote)(tr::rich)

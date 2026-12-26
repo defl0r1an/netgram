@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/proxy/diagnostics.h"
 #include "mtproto/proxy/proxy_endpoint_context.h"
 #include "mtproto/proxy/proxy_services.h"
+#include "platform/platform_integration.h"
 #include "settings.h"
 
 #include <atomic>
@@ -193,6 +194,14 @@ RuntimeAppGateway CreateAppGateway() {
 		},
 		.badMtprotoConfigurationError = [] {
 			Core::App().badMtprotoConfigurationError();
+		},
+		.watchConnectionChecks = [](
+				Fn<void()> callback,
+				rpl::lifetime &lifetime) {
+			Core::App().platformIntegration().connectionCheckRequests(
+			) | rpl::on_next([callback = std::move(callback)] {
+				callback();
+			}, lifetime);
 		},
 	};
 }

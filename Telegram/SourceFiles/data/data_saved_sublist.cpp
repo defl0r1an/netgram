@@ -25,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item.h"
 #include "history/history_unread_things.h"
 #include "main/main_session.h"
+#include "netgram/chat_privacy.h"
 #include "window/notifications_manager.h"
 
 #include <QtGui/QPainter>
@@ -299,6 +300,17 @@ void SavedSublist::setRestorePinnedWhenNonEmpty(bool restore) {
 
 void SavedSublist::readTillEnd() {
 	readTill(_lastKnownServerMessageId);
+}
+
+void SavedSublist::readTillEndLocally() {
+	if (!inMonoforum()) {
+		return;
+	}
+	_readRequestTimer.cancel();
+	setUnreadMark(false);
+	setInboxReadTill(std::max(inboxReadTillId(), _lastKnownServerMessageId), 0);
+	Core::App().notifications().clearIncomingFromSublist(this);
+	updateChatListEntry();
 }
 
 bool SavedSublist::buildFromData(not_null<Viewer*> viewer) {
@@ -622,7 +634,12 @@ void SavedSublist::readTill(
 		return;
 	}
 	if (unreadMark()) {
-		owner().histories().changeSublistUnreadMark(this, false);
+		if (const auto parent = parentChat();
+				parent && !Netgram::Privacy::SendRead(parent)) {
+			setUnreadMark(false);
+		} else {
+			owner().histories().changeSublistUnreadMark(this, false);
+		}
 	}
 	const auto was = computeInboxReadTillFull();
 	const auto now = tillId;
@@ -662,6 +679,9 @@ void SavedSublist::sendReadTillRequest() {
 	const auto api = &_parent->session().api();
 	api->request(base::take(_readRequestId)).cancel();
 
+	if (!Netgram::Privacy::SendRead(parentChat)) {
+		return;
+	}
 	_sentReadTill = computeInboxReadTillFull();
 	_readRequestId = api->request(MTPmessages_ReadSavedHistory(
 		parentChat->input(),

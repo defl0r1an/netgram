@@ -3850,6 +3850,18 @@ endif()
 set(netgram_plugins_dir ${src_loc}/netgram/plugins)
 nice_target_sources(Telegram ${src_loc}
 PRIVATE
+    netgram/chat_privacy.cpp
+    netgram/chat_privacy.h
+    netgram/appearance.cpp
+    netgram/appearance.h
+    netgram/calculator_ui.cpp
+    netgram/calculator_ui.h
+    netgram/inline_calculator.cpp
+    netgram/inline_calculator.h
+    ui/effects/season_snow.cpp
+    ui/effects/season_snow.h
+    media/player/media_player_music_search.cpp
+    media/player/media_player_music_search.h
     netgram/plugins/content_safety.cpp
     netgram/plugins/content_safety.h
     netgram/plugins/plugin_config.cpp

@@ -24,6 +24,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/player/media_player_button.h"
 #include "media/player/media_player_dropdown.h"
 #include "media/player/media_player_instance.h"
+#include "media/player/media_player_music_search.h"
 #include "media/player/media_player_volume_controller.h"
 #include "media/view/media_view_playback_progress.h"
 #include "ui/text/format_song_document_name.h"
@@ -37,16 +38,23 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_session_controller.h"
 
 #include "styles/style_media_player.h"
+#include "styles/style_menu_icons.h"
 
 namespace Media {
 namespace Player {
 
 void Widget::contextMenuEvent(QContextMenuEvent *e) {
 	const auto items = Netgram::Plugins::PlayerMenuItems();
-	if (items.empty()) {
-		return;
+	updateOverLabelsState(false);
+	_pluginMenu = base::make_unique_q<Ui::PopupMenu>(
+		this,
+		st::popupMenuWithIcons);
+	_pluginMenu->addAction(tr::lng_netgram_music_search(tr::now), [=] {
+		ShowMusicSearch(_controller);
+	}, &st::menuIconSearch);
+	if (!items.empty()) {
+		_pluginMenu->addSeparator();
 	}
-	_pluginMenu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
 	for (const auto &[id, text] : items) {
 		_pluginMenu->addAction(text, [id] {
 			Netgram::Plugins::PlayerMenuClick(id);
@@ -247,7 +255,7 @@ Widget::Widget(
 	_orderController->setOtherDropdownCheck(otherDropdownCheck);
 	_speedController->setOtherDropdownCheck(otherDropdownCheck);
 
-	setType(AudioMsgId::Type::Song);
+	setType(instance()->getActiveType());
 	_playPause->finishTransform();
 }
 
@@ -410,18 +418,24 @@ void Widget::handleSeekProgress(float64 progress) {
 		crl::time(0),
 		_lastDurationMs);
 	if (_seekPositionMs != positionMs) {
+		const auto first = (_seekPositionMs < 0);
+		const auto timeChanged = first || (_seekPositionMs / 1000 != positionMs / 1000);
 		_seekPositionMs = positionMs;
-		updateTimeLabel();
-
-		instance()->startSeeking(_type);
+		if (timeChanged) {
+			updateTimeLabel();
+		}
+		if (first) {
+			instance()->startSeeking(_type);
+		}
 	}
 }
 
 void Widget::handleSeekFinished(float64 progress) {
-	if (!_lastDurationMs) return;
-
+	if (_seekPositionMs < 0 && !_lastDurationMs) {
+		return;
+	}
 	_seekPositionMs = -1;
-
+	_timeValue = -1;
 	instance()->finishSeeking(_type, progress);
 }
 
@@ -536,7 +550,7 @@ void Widget::mouseMoveEvent(QMouseEvent *e) {
 }
 
 void Widget::mousePressEvent(QMouseEvent *e) {
-	_labelsDown = _labelsOver;
+	_labelsDown = _labelsOver && (e->button() == Qt::LeftButton);
 }
 
 void Widget::mouseReleaseEvent(QMouseEvent *e) {
@@ -575,7 +589,11 @@ void Widget::updateOverLabelsState(bool over) {
 		&& ((_type == AudioMsgId::Type::Voice)
 			|| _lastSongFromAnotherSession);
 	setCursor(pressShowsItem ? style::cur_pointer : style::cur_default);
-	_togglePlaylistRequests.fire(over && (_type == AudioMsgId::Type::Song));
+	const auto playlist = over && (_type == AudioMsgId::Type::Song);
+	if (_playlistOver != playlist) {
+		_playlistOver = playlist;
+		_togglePlaylistRequests.fire_copy(playlist);
+	}
 }
 
 void Widget::updatePlayPrevNextPositions() {
@@ -654,20 +672,6 @@ void Widget::updateRepeatToggleIcon() {
 	}
 }
 
-void Widget::checkForTypeChange() {
-	auto hasActiveType = [](AudioMsgId::Type type) {
-		const auto current = instance()->current(type);
-		const auto state = instance()->getState(type);
-		return (current == state.id && !IsStoppedOrStopping(state.state));
-	};
-	if (hasActiveType(AudioMsgId::Type::Voice)) {
-		_voiceIsActive = true;
-		setType(AudioMsgId::Type::Voice);
-	} else if (!_voiceIsActive && hasActiveType(AudioMsgId::Type::Song)) {
-		setType(AudioMsgId::Type::Song);
-	}
-}
-
 bool Widget::hasPlaybackSpeedControl() const {
 	return _lastSongId.changeablePlaybackSpeed()
 		&& Media::Audio::SupportsSpeedControl();
@@ -703,56 +707,77 @@ void Widget::setType(AudioMsgId::Type type) {
 }
 
 void Widget::handleSongUpdate(const TrackState &state) {
-	checkForTypeChange();
-	if (state.id.type() != _type || !state.id.audio()) {
+	// Use the state already delivered by the player. Preparing two more
+	// streaming states on every audio tick is unnecessary.
+	const auto type = state.id.type();
+	const auto document = state.id.audio();
+	if (!document
+		|| (type != AudioMsgId::Type::Song && type != AudioMsgId::Type::Voice)
+		|| instance()->current(type) != state.id) {
+		return;
+	}
+	if (!IsStoppedOrStopping(state.state)) {
+		if (type == AudioMsgId::Type::Voice) {
+			_voiceIsActive = true;
+		}
+		if (type != _type && (type == AudioMsgId::Type::Voice || !_voiceIsActive)) {
+			setType(type);
+			return;
+		}
+	}
+	if (type != _type) {
 		return;
 	}
 
-	if (state.id.audio()->loading()) {
-		_playbackProgress->updateLoadingState(state.id.audio()->progress());
+	const auto loading = document->loading();
+	const auto progress = loading ? document->progress() : 0.;
+	if (loading) {
+		_playbackProgress->updateLoadingState(progress);
 	} else {
 		_playbackProgress->updateState(state);
 	}
 
-	auto showPause = ShowPauseIcon(state.state);
-	if (instance()->isSeeking(_type)) {
-		showPause = true;
+	const auto showPause = ShowPauseIcon(state.state) || instance()->isSeeking(_type);
+	if (_showPause != showPause || _timeLoading != loading) {
+		_showPause = showPause;
+		_playPause->setState(loading
+			? PlayButton::State::Cancel
+			: showPause
+			? PlayButton::State::Pause
+			: PlayButton::State::Play);
+		_playPause->setAccessibleName(loading
+			? tr::lng_cancel(tr::now)
+			: showPause
+			? tr::lng_shortcuts_media_pause(tr::now)
+			: tr::lng_shortcuts_media_play(tr::now));
 	}
-	_playPause->setState(state.id.audio()->loading()
-		? PlayButton::State::Cancel
-		: showPause
-		? PlayButton::State::Pause
-		: PlayButton::State::Play);
-	_playPause->setAccessibleName(showPause
-		? tr::lng_shortcuts_media_pause(tr::now)
-		: tr::lng_shortcuts_media_play(tr::now));
-
-	updateTimeText(state);
+	updateTimeText(state, loading, progress);
 }
 
-void Widget::updateTimeText(const TrackState &state) {
-	qint64 display = 0;
+void Widget::updateTimeText(
+		const TrackState &state,
+		bool loading,
+		float64 progress) {
 	const auto frequency = state.frequency;
 	const auto document = state.id.audio();
-	if (!IsStoppedOrStopping(state.state)) {
-		display = state.position;
-	} else if (state.length) {
-		display = state.length;
-	} else if (document->song()) {
-		display = (document->duration() * frequency) / 1000;
+	_lastDurationMs = (frequency > 0 && state.length > 0)
+		? (state.length * 1000LL) / frequency
+		: 0;
+	const auto value = loading
+		? qint64(base::SafeRound(std::clamp(progress, 0., 1.) * 100))
+		: !IsStoppedOrStopping(state.state)
+		? ((frequency > 0 && state.position > 0) ? (state.position / frequency) : 0)
+		: _lastDurationMs
+		? (_lastDurationMs / 1000)
+		: (document->song() ? document->duration() / 1000 : 0);
+	if (_timeValue == value && _timeLoading == loading) {
+		return;
 	}
-
-	_lastDurationMs = (state.length * 1000LL) / frequency;
-
-	if (document->loading()) {
-		const auto progress = document->progress() * 100;
-		_time = QString::number(int(base::SafeRound(progress))) + '%';
-		_playbackSlider->setDisabled(true);
-	} else {
-		display = display / frequency;
-		_time = Ui::FormatDurationText(display);
-		_playbackSlider->setDisabled(false);
-	}
+	_timeValue = value;
+	_timeLoading = loading;
+	_time = loading
+		? (QString::number(value) + '%')
+		: Ui::FormatDurationText(value);
 	if (_seekPositionMs < 0) {
 		updateTimeLabel();
 	}
@@ -784,6 +809,9 @@ void Widget::handleSongChange() {
 		return;
 	}
 	_lastSongId = current;
+	_seekPositionMs = -1;
+	_lastDurationMs = 0;
+	_timeValue = -1;
 	_speedController->reloadFromLookup();
 
 	auto textWithEntities = TextWithEntities();
@@ -803,6 +831,11 @@ void Widget::handleSongChange() {
 void Widget::handlePlaylistUpdate() {
 	const auto previousEnabled = instance()->previousAvailable(_type);
 	const auto nextEnabled = instance()->nextAvailable(_type);
+	const auto buttons = std::pair(previousEnabled, nextEnabled);
+	if (_playlistButtons == buttons) {
+		return;
+	}
+	_playlistButtons = buttons;
 	if (!previousEnabled && !nextEnabled) {
 		destroyPrevNextButtons();
 	} else {

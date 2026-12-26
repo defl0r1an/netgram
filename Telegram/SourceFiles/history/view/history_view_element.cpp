@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/history_view_element.h"
 #include "netgram/plugins/plugins.h"
+#include "data/data_media_types.h"
+#include "data/data_document.h"
 
 #include "api/api_read_metrics.h"
 #include "api/api_transcribes.h"
@@ -1901,6 +1903,30 @@ void Element::refreshMedia(Element *replacing) {
 						history()->owner().requestViewResize(this);
 					}
 				}
+				return;
+			}
+		}
+		if (!item->isService() && !item->isSponsored()
+			&& Netgram::Plugins::HasUiHook(u"media"_q)) {
+			const auto document = media->document();
+			const auto kind = media->webpage() ? u"webpage"_q
+				: media->photo() ? u"photo"_q
+				: media->poll() ? u"poll"_q
+				: media->gift() ? u"gift"_q
+				: !document ? QString()
+				: document->sticker() ? u"sticker"_q
+				: document->isAnimation() ? u"animation"_q
+				: u"file"_q;
+			if (!kind.isEmpty() && Netgram::Plugins::UiHookText(
+					u"media"_q, item, item->history()->peer, kind) == u"hide"_q) {
+				_media = std::make_unique<MediaGeneric>(
+					this,
+					[](not_null<MediaGeneric*>, Fn<void(std::unique_ptr<MediaGenericPart>)> add) {
+						add(std::make_unique<MediaGenericTextPart>(
+							TextWithEntities{ tr::lng_netgram_hidden_media(tr::now) },
+							QMargins(10, 6, 10, 6)));
+					},
+					MediaGenericDescriptor{ .maxWidth = st::chatSuggestInfoWidth });
 				return;
 			}
 		}

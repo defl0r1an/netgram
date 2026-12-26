@@ -63,7 +63,18 @@ def main():
 	PwShowOverride = layers->uiShow();
 	root->lifetime().add([] { PwShowOverride.reset(); });
 	Test::Step(u"opened isolated plugin layers"_q);
-	ShowPluginCatalog(controller);
+	static const auto directory = QTemporaryDir();
+	const auto path = directory.filePath(u"preflight.kpm"_q);
+	auto collection = QFile(path);
+	const auto bytes = QByteArray(R"json({"format":"kpm_collection_v2","plugins":["tg://kpm_install?plugin=link_syntax_fixer"]})json");
+	if (!directory.isValid() || !collection.open(QIODevice::WriteOnly)
+		|| collection.write(bytes) != bytes.size() || !collection.flush()) {
+		Test::Step(u"KPM fixture write failed"_q);
+		return;
+	}
+	collection.close();
+	Test::Step(u"KPM collection opened"_q);
+	ShowInstallBox(controller, path, false);
 }
 
 } // namespace Netgram::Plugins""",
@@ -79,7 +90,7 @@ def main():
         ("if (!CatalogSignatureValid(item)) {", "catalog button activated"),
         ("*downloading = true;", "signature verified"),
         ("*downloading = false;", "download completed"),
-        ("ShowInstallBox(strong, path, false);", "file verified and saved"),
+        ("ShowInstallBox(strong, path, false, item.hash, item.id);", "file verified and saved"),
         ("ShowUnknownSourcesWarning(strong, [=](bool allowed) {", "warning requested"),
         ("state->confirmed = true;", "warning accepted"),
         ("if (install->isDisabled()) {", "install button activated"),

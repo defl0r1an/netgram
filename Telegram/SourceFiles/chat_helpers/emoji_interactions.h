@@ -86,6 +86,7 @@ private:
 		crl::time scheduledAt = 0;
 		crl::time startedAt = 0;
 		bool incoming = false;
+		bool localOnly = false;
 		int index = 0;
 	};
 	struct PlaySent {

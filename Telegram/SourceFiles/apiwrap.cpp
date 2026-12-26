@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "netgram/chat_privacy.h"
 #include "apiwrap.h"
 
 #include "netgram/plugins/plugins.h"
@@ -1624,8 +1625,6 @@ void ApiWrap::migrateFail(not_null<PeerData*> peer, const QString &error) {
 
 void ApiWrap::markContentsRead(
 		const base::flat_set<not_null<HistoryItem*>> &items) {
-	const auto &settings = AyuSettings::getInstance();
-	const auto &ghost = AyuSettings::ghost(&session());
 
 	auto markedIds = QVector<MTPint>();
 	auto channelMarkedIds = base::flat_map<
@@ -1634,7 +1633,7 @@ void ApiWrap::markContentsRead(
 	markedIds.reserve(items.size());
 	for (const auto &item : items) {
 		const auto passthrough = (item->isUnreadMention() || item->hasUnreadReaction()) && !item->isUnreadMedia();
-		const auto keepUnread = settings.saveDeletedMessages()
+		const auto keepUnread = Netgram::Privacy::UseGlobalMediaRetention(item->history()->peer)
 			&& item->isIncomingUnreadMedia()
 			&& item->media()->ttlSeconds();
 
@@ -1643,7 +1642,7 @@ void ApiWrap::markContentsRead(
 			continue;
 		}
 
-		if (!ghost.sendReadMessages() && !passthrough) {
+		if (!Netgram::Privacy::SendRead(item->history()->peer, passthrough)) {
 			continue;
 		}
 
@@ -1670,7 +1669,7 @@ void ApiWrap::markContentsRead(
 
 void ApiWrap::markContentsRead(not_null<HistoryItem*> item) {
 	const auto passthrough = (item->isUnreadMention() || item->hasUnreadReaction()) && !item->isUnreadMedia();
-	const auto keepUnread = AyuSettings::getInstance().saveDeletedMessages()
+	const auto keepUnread = Netgram::Privacy::UseGlobalMediaRetention(item->history()->peer)
 		&& item->isIncomingUnreadMedia()
 		&& item->media()->ttlSeconds();
 
@@ -1679,8 +1678,7 @@ void ApiWrap::markContentsRead(not_null<HistoryItem*> item) {
 		return;
 	}
 
-	const auto &ghost = AyuSettings::ghost(&session());
-	if (!ghost.sendReadMessages() && !passthrough) {
+	if (!Netgram::Privacy::SendRead(item->history()->peer, passthrough)) {
 		return;
 	}
 

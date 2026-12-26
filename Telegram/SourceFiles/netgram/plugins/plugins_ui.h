@@ -33,11 +33,15 @@ void ShowBoxInPluginsWindow(
 
 void ShowUnknownSourcesWarning(
 	not_null<Window::SessionController*> controller,
-	Fn<void(bool)> done);
+	Fn<void(bool)> done,
+	bool singleFile = false,
+	bool fromCatalog = false);
 void ShowInstallBox(
 	not_null<Window::SessionController*> controller,
 	const QString &path,
-	bool trusted);
+	bool trusted,
+	const QByteArray &catalogHash = {},
+	const QString &catalogId = {});
 
 void ChooseAndInstall(not_null<Window::SessionController*> controller);
 void ShowPluginsWindow(not_null<Window::SessionController*> controller);

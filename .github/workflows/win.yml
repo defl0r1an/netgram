@@ -198,9 +198,10 @@ jobs:
             !${{ env.LibrariesPath }}\[qQ]t[_-]*
             ${{ env.LibrariesPath }}\cache_keys\*
             !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
-          key: ${{ runner.OS }}-x64-libs-${{ env.CACHE_VERSION }}-${{ env.CACHE_KEY }}
+          key: ${{ runner.OS }}-x64-libs-${{ env.CACHE_VERSION }}-rust2-${{ env.CACHE_KEY }}
           restore-keys: |
-            ${{ runner.OS }}-x64-libs-${{ env.CACHE_VERSION }}-${{ env.CACHE_KEY }}
+            ${{ runner.OS }}-x64-libs-${{ env.CACHE_VERSION }}-rust2-${{ env.CACHE_KEY }}
+            ${{ runner.OS }}-x64-libs-${{ env.CACHE_VERSION }}-rust2-
             ${{ runner.OS }}-x64-libs-${{ env.CACHE_VERSION }}-
 
       - name: Qt cache (restore).
@@ -222,6 +223,8 @@ jobs:
       # этот этап.
       - name: Verify restored caches.
         shell: bash
+        env:
+          LIBRARIES_CACHE: ${{ steps.cache-libs.outputs.cache-matched-key }}
         run: |
           shopt -s nullglob
           check_tree() {
@@ -249,6 +252,20 @@ jobs:
           check_tree "${LibrariesPath//\\//}"
           check_tree "${TBUILD//\\//}/ThirdParty"
           check_sources "${LibrariesPath//\\//}" nv-codec-headers Makefile
+          libs="${LibrariesPath//\\//}"
+          # В старом кэше могли отсутствовать даже пустые модули Rust.
+          if [[ -n "$LIBRARIES_CACHE" && "$LIBRARIES_CACHE" != *-rust2-* ]]; then
+            for name in tlottie wallet-engine tinyasr tinylid tmath tmarkdown; do
+              rm -f -- "$libs/cache_keys/$name"
+            done
+          fi
+          for name in tlottie wallet-engine tinyasr tinylid; do
+            check_sources "$libs" "$name" Cargo.toml
+          done
+          for name in tmath tmarkdown; do
+            check_sources "$libs" "$name" ffi/Cargo.toml
+          done
+          check_sources "$libs" tdesktop_rust out/src/wallet_engine/wallet_engine.cpp
           echo "smoke: cache verification done"
 
       - name: Libraries.
@@ -261,22 +278,18 @@ jobs:
           if errorlevel 1 exit /b 1
           %TBUILD%\%REPO_NAME%\Telegram\build\prepare\win.bat skip-debug silent
 
-      # Оставляет только результаты сборки и то немногое, что читают
-      # последующие этапы: *.pc (configure ffmpeg ищет dav1d, opus и др.
-      # через pkg-config) и Makefile (build_ffmpeg_win.sh делает make install
-      # в nv-codec-headers). При изменении фильтра сменить CACHE_VERSION.
-      #
-      # Rust-часть отдельная: wallet_engine.cpp — сгенерированный мост,
-      # который CMake читает при configure. Фильтр вычищал его как обычный
-      # исходник, а ключ этапа tdesktop_rust оставался, и следующий прогон
-      # восстанавливал кэш без файла: configure падал на "Cannot find source
-      # file". Поэтому исходники tlottie/wallet-engine и out/src у Rust
-      # сохраняются; версии этих трёх этапов подняты, чтобы разово
-      # пересобрать уже отравленный кэш.
+      # Сохраняю исходники шести пакетов Rust и сгенерированный мост кошелька.
+      # Для FFmpeg нужны также описания pkg-config и исходники nv-codec-headers.
       - name: Free up some disk space.
         if: ${{ !cancelled() && steps.build-libs.outcome != 'skipped' }}
         shell: bash
-        run: find $LibrariesPath '(' '(' ! '(' -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -name 'Makefile' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/tdesktop_rust/out/src/*' -o -path '*/tlottie/*' -o -path '*/wallet-engine/*' ')' -type f ')' -o -empty ')' -delete
+        run: |
+          repo="$(cygpath -u "$TBUILD")/$REPO_NAME"
+          bash "$repo/Telegram/build/libraries_prune.sh" "${LibrariesPath//\\//}" tdesktop_rust/out \
+            -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' \
+            -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -name 'Makefile' \
+            -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' \
+            -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/tdesktop_rust/out/src/*'
 
       # Кэши сохраняются до сборки самого клиента. После неудачной сборки
       # библиотек - под ключем "-partial-<запуск>": prepare.py пишет ключ
@@ -402,6 +415,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Plugin runtime tests failed' }
           & "$runtime\python.exe" "$env:TBUILD\$env:REPO_NAME\Telegram\SourceFiles\tests\test_plugin_sandbox.py"
           if ($LASTEXITCODE -ne 0) { throw 'Plugin access control tests failed' }
+          & "$runtime\python.exe" "$env:TBUILD\$env:REPO_NAME\Telegram\SourceFiles\tests\test_netgram_inspect.py"
+          if ($LASTEXITCODE -ne 0) { throw 'Plugin inspection tests failed' }
 
       # Статическая линковка клиента требует больше памяти, чем доступно
       # на стандартном Windows runner без дополнительной подкачки.
@@ -505,14 +520,14 @@ jobs:
           New-Item -ItemType Directory -Path $work
           New-Item -ItemType File -Path "$work/testing"
           $env:QT_QPA_PLATFORM = 'windows'
-          $env:TDESKTOP_TEST_WATCHDOG = '140'
+          $env:TDESKTOP_TEST_WATCHDOG = '210'
           foreach ($phase in @('hide', 'restore-and-install')) {
             $env:NETGRAM_PREFLIGHT_PHASE = $phase
             $env:TDESKTOP_TEST_EVIDENCE_DIR = Join-Path $work "evidence-$phase"
             $process = Start-Process -FilePath $exe -WorkingDirectory $work -PassThru `
               -WindowStyle Hidden -ArgumentList "-testagent -many -workdir `"$work`""
             try {
-              if (!$process.WaitForExit(180000)) {
+              if (!$process.WaitForExit(240000)) {
                 $evidence = Join-Path $env:TDESKTOP_TEST_EVIDENCE_DIR 'test_log.txt'
                 if (Test-Path $evidence) {
                   Get-Content $evidence | Select-String '^(TEST_STEP:|TEST_RESULT:|TEST_COMPLETE)' | Select-Object -Last 25
@@ -527,6 +542,27 @@ jobs:
                 @('topic still hidden after restart', 'other topic visible after restart', 'topic restored', 'KPM fixture initially absent', 'installed file matches signed KPM hash', 'plugin not executed', 'KPM installed via catalog')
               } else {
                 @('fixture topic initially visible', 'topic hidden before restart', 'other topic remains visible')
+              }
+              $expected += @(
+                'calculator: offline rates, cross rates and nominal',
+                'calculator: bad public rate feed rejected',
+                'music: ignore stale reply',
+                'music: messagesNotModified',
+                'profile: reuse rendered avatar',
+                'counter: count a surrogate pair once',
+                'avatar: refresh changed image at same size',
+                'chat privacy all rule combinations',
+                'chat privacy overrides',
+                'local read: fixture with automatic receipts allowed',
+                'local read: clear badges and preserve rule',
+                'chat privacy serialized and isolated',
+                'one-time snow expiry across new year',
+                'folder mask changed without resizing'
+              )
+              $expected += if ($phase -eq 'restore-and-install') {
+                @('KPM safe mode with clean profile', 'icon pack restored after restart', 'restore default icon pack', 'KPM consent scoped to the inspected file')
+              } else {
+                @('save sample icon pack', 'reject unknown icons, truncated and oversized packs atomically')
               }
               foreach ($check in $expected) {
                 if (!$log.Contains("TEST_RESULT: PASS: $check")) { throw "Missing verification: $check" }

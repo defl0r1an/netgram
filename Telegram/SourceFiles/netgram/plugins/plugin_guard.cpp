@@ -7,10 +7,17 @@
 #include "base/zlib_help.h"
 #include "base/unixtime.h"
 #include "settings.h"
+#include "core/version.h"
+#include <QtCore/QProcess>
+#include <QtCore/QProcessEnvironment>
+#include <QtCore/QTemporaryDir>
+#include <QtCore/QSemaphore>
+#include <mutex>
 
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
@@ -632,8 +639,87 @@ void Arbitrate(
 	});
 }
 
-void EnsureModel(Fn<void()> done) {
-	done();
+QJsonObject InspectFile(
+		const QString &runtime,
+		const QString &path,
+		const QString &operation) {
+	constexpr auto limit = 16 * 1024 * 1024;
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly) || file.size() <= 0 || file.size() > limit) {
+		return {};
+	}
+	const auto bytes = file.read(limit + 1);
+	if (bytes.size() > limit || bytes.size() != file.size() || file.error() != QFile::NoError) {
+		return {};
+	}
+	auto extension = u"."_q + QFileInfo(path).suffix().toLower();
+	for (const auto &alias : { u".elyx"_q, u".eaf"_q }) {
+		if (path.endsWith(alias + u".zip"_q, Qt::CaseInsensitive)) {
+			extension = alias;
+		}
+	}
+	auto scratch = QTemporaryDir();
+	if (!scratch.isValid()) {
+		return {};
+	}
+	const auto environment = QProcessEnvironment::systemEnvironment();
+	auto clean = QProcessEnvironment();
+	for (const auto &key : { u"SystemRoot"_q, u"WINDIR"_q, u"SystemDrive"_q }) {
+		if (environment.contains(key)) {
+			clean.insert(key, environment.value(key));
+		}
+	}
+	clean.insert(u"TEMP"_q, scratch.path());
+	clean.insert(u"TMP"_q, scratch.path());
+	auto child = QProcess();
+	child.setWorkingDirectory(runtime);
+	child.setProcessEnvironment(clean);
+	child.setStandardErrorFile(QProcess::nullDevice());
+#ifdef Q_OS_WIN
+	const auto python = runtime + u"python.exe"_q;
+#else
+	const auto python = u"/usr/bin/python3"_q;
+#endif
+	child.start(python, QStringList{
+		u"-I"_q, u"-B"_q, u"-S"_q,
+		runtime + u"netgram/netgram_inspect.py"_q,
+		operation, extension, QString::fromLatin1(AppVersionStr),
+	});
+	if (!child.waitForStarted(4000) || child.write(bytes) != bytes.size()) {
+		return {};
+	}
+	child.closeWriteChannel();
+	if (!child.waitForFinished(20000)) {
+		child.kill();
+		child.waitForFinished(1000);
+		return {};
+	}
+	if (child.exitStatus() != QProcess::NormalExit || child.exitCode() != 0) {
+		return {};
+	}
+	const auto output = child.readAllStandardOutput();
+	if (output.isEmpty() || output.size() > 8 * 1024 * 1024) {
+		return {};
+	}
+	const auto result = QJsonDocument::fromJson(output).object();
+	if (extension != u".kpm"_q && result.value(u"sha256"_q).toString().toLatin1()
+			!= QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex()) {
+		return {};
+	}
+	return result;
+}
+
+void InspectAsync(const QString &path, const QString &operation, Fn<void(QJsonObject)> done) {
+	const auto runtime = cExeDir() + u"python/"_q;
+	crl::async([=] {
+		static auto available = QSemaphore(2);
+		auto result = QJsonObject();
+		if (available.tryAcquire()) {
+			result = InspectFile(runtime, path, operation);
+			available.release();
+		}
+		crl::on_main([=] { done(result); });
+	});
 }
 
 [[nodiscard]] QStringList Blocked() {
@@ -682,14 +768,15 @@ void Unblock(const QString &sha256) {
 	Config::Instance().setString(u"plugins_guard_blocked"_q, list.join(','));
 }
 
+void Inspect(const QString &path, Fn<void(QJsonObject)> done) {
+	InspectAsync(path, u"metadata"_q, std::move(done));
+}
+
 void Scan(const QString &path, Fn<void(Report)> done) {
-	EnsureModel([=] {
+	InspectAsync(path, u"scan"_q, [=](QJsonObject scan) {
 		auto report = Report();
-		report.sha256 = FileHash(path);
-		const auto scan = Netgram::Plugins::Call(u"guard_scan"_q, QJsonObject{
-			{ u"path"_q, path },
-		}).toObject();
-		if (scan.isEmpty()) {
+		report.sha256 = scan.value(u"sha256"_q).toString();
+		if (report.sha256.isEmpty() || !scan.value(u"findings"_q).isArray()) {
 			report.error = u"scan failed"_q;
 			done(std::move(report));
 			return;
@@ -711,10 +798,12 @@ void Scan(const QString &path, Fn<void(Report)> done) {
 		report.decodedLayers = scan.value(u"decoded_layers"_q).toInt();
 		const auto chunks = scan.value(u"chunks"_q).toArray();
 		const auto entropy = scan.value(u"entropy"_q).toString();
+		report.modelVersion = String(u"guard_model_version"_q);
 		crl::async([=, report = std::move(report)]() mutable {
+			static auto modelLock = std::mutex();
+			const auto lock = std::lock_guard(modelLock);
 			const auto stats = ScanVectors(chunks);
 			report.modelUsed = stats.used;
-			report.modelVersion = String(u"guard_model_version"_q);
 			report.cleanVectors = Loaded().clean.rows;
 			report.malwareVectors = Loaded().malware.rows;
 			report.meanSimilarity = stats.meanAvg;

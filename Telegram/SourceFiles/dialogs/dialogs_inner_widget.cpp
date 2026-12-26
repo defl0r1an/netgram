@@ -670,6 +670,7 @@ InnerWidget::InnerWidget(
 
 	session().changes().entryUpdates(
 		Data::EntryUpdate::Flag::Repaint
+		| Data::EntryUpdate::Flag::BadgeRepaint
 		| Data::EntryUpdate::Flag::Height
 	) | rpl::on_next([=](const Data::EntryUpdate &update) {
 		const auto entry = update.entry;
@@ -678,6 +679,31 @@ InnerWidget::InnerWidget(
 				refresh();
 			}
 			return;
+		}
+		// A status frame never changes the preview. Keep the normal path
+		// whenever a second change is batched or a row is moving.
+		if (update.flags == Data::EntryUpdate::Flag::BadgeRepaint
+			&& _state == WidgetState::Default
+			&& !session().supportMode()
+			&& !communityModeShown()
+			&& !rtl()
+			&& !_archiveSlide.shift()
+			&& !_removedRowSlide.height(_shownList)
+			&& _pinnedRows.empty()
+			&& !_activeQuickAction
+			&& _inactiveQuickActions.empty()) {
+			const auto row = _shownList->getRow(entry);
+			if (!row) {
+				return;
+			}
+			const auto rect = entry->chatListPeerBadge().emojiStatusRect(width());
+			if (!rect.isEmpty()) {
+				const auto top = defaultRowTop(row);
+				if (top < _visibleBottom && top + row->height() > _visibleTop) {
+					this->update(rect.translated(0, top));
+				}
+				return;
+			}
 		}
 		const auto repaintId = (_state == WidgetState::Default)
 			? _filterId
@@ -1502,7 +1528,36 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 			}
 			const auto skippedTop = skipTopHeight();
 			const auto checks = _selection && _selection->visible();
+			const auto simpleRows = !reorderingPinned
+				&& !checks
+				&& !archiveShift
+				&& !communityModeShown()
+				&& !rtl()
+				&& !_activeQuickAction
+				&& _inactiveQuickActions.empty()
+				&& !_removedRowSlide.height(_shownList)
+				&& _pinnedRows.empty();
 			const auto paintDialog = [&](not_null<Row*> row) {
+				if (simpleRows) {
+					const auto top = int(p.transform().dy());
+					const auto bounds = QRect(0, top, fullWidth, row->height());
+					if (!e->region().intersects(bounds)) {
+						return;
+					}
+					auto &badge = row->entry()->chatListPeerBadge();
+					const auto area = badge.emojiStatusRect(fullWidth);
+					if (!area.isEmpty()
+						&& row->key() != selected
+						&& row->key() != _menuRow.key
+						&& row->key() != _chatPreviewRow.key
+						&& !isRowActive(row, activeEntry)
+						&& e->region().intersected(bounds).boundingRect()
+							== area.translated(0, top)) {
+						p.fillRect(area, context.currentBg);
+						badge.paintEmojiStatusFrame(p, ms, videoPaused);
+						return;
+					}
+				}
 				const auto pinned = row->index() - promoted;
 				const auto count = _pinnedRows.size();
 				const auto xadd = 0;

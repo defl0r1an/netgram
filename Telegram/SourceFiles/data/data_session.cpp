@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_session.h"
+#include "netgram/chat_privacy.h"
 #include "settings.h"
 #include <QtCore/QDir>
 #include <QtCore/QSaveFile>
@@ -98,6 +99,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/image/image_location_factory.h" // Images::FromPhotoSize
 #include "ui/text/format_values.h" // Ui::FormatPhone
 #include "ui/color_int_conversion.h"
+#include "ui/userpic_view.h"
 #include "wallet/wallet_session.h"
 #include "wallet/wallet_transfer_messages.h"
 #include "window/notifications_manager.h"
@@ -588,6 +590,7 @@ void Session::subscribeForTopicRepliesLists() {
 }
 
 void Session::clear() {
+	_profileUserpics = nullptr;
 	_sessionDataAboutToBeCleared.fire({});
 
 	// Optimization: clear notifications before destroying items.
@@ -662,6 +665,19 @@ void Session::clear() {
 	_games.clear();
 	_documents.clear();
 	_photos.clear();
+}
+
+Ui::ProfileUserpics &Session::profileUserpics() {
+	if (!_profileUserpics) {
+		_profileUserpics = std::make_unique<Ui::ProfileUserpics>();
+	}
+	return *_profileUserpics;
+}
+
+void Session::forgetProfileUserpic(PeerId peer) {
+	if (_profileUserpics) {
+		_profileUserpics->forget(peer.value);
+	}
 }
 
 void Session::keepAlive(std::shared_ptr<PhotoMedia> media) {
@@ -3627,6 +3643,9 @@ void Session::processMessagesDeleted(
 			const auto history = item->history();
 			if (isMessageSavable(item)) {
 				processMessageDelete(item);
+			} else if (Core::App().settings().keepDeletedMessages()
+					&& !Netgram::Privacy::RetentionBlocked(history->peer)) {
+				item->markDeletedBySender();
 			} else {
 				toDestroy.push_back(item);
 			}
@@ -3635,18 +3654,7 @@ void Session::processMessagesDeleted(
 			affected->unknownMessageDeleted(messageId.v);
 		}
 	}
-	if (!toDestroy.empty()) {
-		if (Core::App().settings().keepDeletedMessages()) {
-			for (const auto &item : toDestroy) {
-				item->markDeletedBySender();
-			}
-		} else {
-			notifyItemsAboutToBeDestroyed(toDestroy);
-			for (const auto &item : toDestroy) {
-				item->destroy();
-			}
-		}
-	}
+	destroyMessagesWithCacheCleanup(toDestroy);
 	for (const auto &history : historiesToCheck) {
 		if (!history->chatListMessageKnown()) {
 			history->requestChatListMessage();
@@ -3682,24 +3690,16 @@ void Session::processNonChannelMessagesDeleted(const QVector<MTPint> &data) {
 			const auto history = item->history();
 			if (isMessageSavable(item)) {
 				processMessageDelete(item);
+			} else if (Core::App().settings().keepDeletedMessages()
+					&& !Netgram::Privacy::RetentionBlocked(history->peer)) {
+				item->markDeletedBySender();
 			} else {
 				toDestroy.push_back(item);
 			}
 			historiesToCheck.emplace(history);
 		}
 	}
-	if (!toDestroy.empty()) {
-		if (Core::App().settings().keepDeletedMessages()) {
-			for (const auto &item : toDestroy) {
-				item->markDeletedBySender();
-			}
-		} else {
-			notifyItemsAboutToBeDestroyed(toDestroy);
-			for (const auto &item : toDestroy) {
-				item->destroy();
-			}
-		}
-	}
+	destroyMessagesWithCacheCleanup(toDestroy);
 	for (const auto &history : historiesToCheck) {
 		if (!history->chatListMessageKnown()) {
 			history->requestChatListMessage();
@@ -3728,6 +3728,9 @@ void Session::removeDependencyMessage(not_null<HistoryItem*> item) {
 
 void Session::unregisterMessage(not_null<HistoryItem*> item) {
 	const auto peerId = item->history()->peer->id;
+	if (Netgram::Privacy::RetentionBlocked(item->history()->peer)) {
+		_editVersions.erase(item->fullId());
+	}
 	const auto itemId = item->id;
 	_itemRemoved.fire_copy(item);
 	session().changes().messageUpdated(
@@ -6455,6 +6458,7 @@ rpl::producer<RecentJoinChat> Session::recentJoinChat() const {
 }
 
 void Session::clearLocalStorage() {
+	_profileUserpics = nullptr;
 	_cache->close();
 	_cache->clear();
 	_bigFileCache->close();

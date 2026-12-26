@@ -4,6 +4,7 @@
 // but be respectful and credit the original author.
 //
 // Copyright @Radolyn, 2026
+#include "netgram/chat_privacy.h"
 #include "ayu/utils/telegram_helpers.h"
 
 #include "apiwrap.h"
@@ -31,6 +32,8 @@
 #include "data/data_peer_id.h"
 #include "data/data_photo.h"
 #include "data/data_poll.h"
+#include "data/data_replies_list.h"
+#include "data/data_saved_messages.h"
 #include "data/data_saved_sublist.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
@@ -52,6 +55,7 @@
 #include "ui/text/text_entity.h"
 #include "ui/toast/toast.h"
 #include "window/window_controller.h"
+#include "window/notifications_manager.h"
 
 #include <atomic>
 #include <functional>
@@ -298,6 +302,63 @@ void MarkAsReadChatList(not_null<Dialogs::MainList*> list) {
 	ranges::for_each(mark, MarkAsReadThread);
 }
 
+void MarkAsReadChatListLocally(not_null<Dialogs::MainList*> list) {
+	// Clearing a badge can move a row out of the list being traversed.
+	auto histories = base::flat_set<not_null<History*>>();
+	for (const auto &row : list->indexed()->all()) {
+		if (const auto history = row->history()) {
+			histories.emplace(history);
+			if (const auto migrated = history->migrateSibling()) {
+				histories.emplace(migrated);
+			}
+		}
+	}
+	ranges::for_each(histories, MarkHistoryAsReadLocally);
+}
+
+void MarkHistoryAsReadLocally(not_null<History*> history) {
+	// Never queue a read request here. A later callback could see a different
+	// account setting, and a chat can explicitly allow automatic receipts.
+	if (const auto forum = history->peer->forum()) {
+		forum->enumerateTopics([](not_null<Data::ForumTopic*> topic) {
+			if (!topic->creating() && topic->chatListBadgesState().unread) {
+				topic->replies()->readTillLocally(topic->lastKnownServerMessageId());
+			}
+		});
+	} else if (const auto direct = history->peer->monoforum()) {
+		auto sublists = std::vector<not_null<Data::SavedSublist*>>();
+		for (const auto &row : direct->chatsList()->indexed()->all()) {
+			if (const auto sublist = row->sublist()) {
+				if (sublist->chatListBadgesState().unread) {
+					sublists.push_back(sublist);
+				}
+			}
+		}
+		for (const auto sublist : sublists) {
+			sublist->readTillEndLocally();
+		}
+	} else if (history->unreadCount() > 0) {
+		const auto last = history->lastServerMessage();
+		const auto till = std::max(
+			history->msgIdForRead(),
+			last ? last->id : MsgId(0));
+		if (IsServerMsgId(till)) {
+			history->setInboxReadTill(till);
+		}
+		if (history->folderKnown()) {
+			history->setUnreadCount(0);
+		}
+	} else if (!history->unreadMark() && history->chatListBadgesState().empty()) {
+		return;
+	}
+	history->setUnreadMark(false);
+	history->clearUnreadMentionsFor(MsgId());
+	history->clearUnreadReactionsFor(MsgId(), nullptr);
+	history->clearUnreadPollVotesFor(MsgId());
+	history->updateChatListEntry();
+	Core::App().notifications().clearIncomingFromHistory(history);
+}
+
 void readMentions(base::weak_ptr<Data::Thread> weakThread) {
 	const auto thread = weakThread.get();
 	if (!thread) {
@@ -443,8 +504,7 @@ void readHistory(not_null<HistoryItem*> message) {
 }
 
 void markReadAfterAction(not_null<History*> history) {
-	const auto &ghost = AyuSettings::ghost(&history->session());
-	if (ghost.sendReadMessages() || !ghost.markReadAfterAction()) {
+	if (!Netgram::Privacy::ReadAfterAction(history->peer)) {
 		return;
 	}
 	if (const auto last = history->lastServerMessage()) {
@@ -702,7 +762,8 @@ int getScheduleTime(int64 sumSize) {
 bool isMessageSavable(const not_null<HistoryItem*> item) {
 	const auto &settings = AyuSettings::getInstance();
 
-	if (!settings.saveDeletedMessages()) {
+	if (!Netgram::Privacy::SaveDeleted(item->history()->peer)
+		|| (!settings.saveDeletedMessages() && item->ttlDestroyAt() > 0)) {
 		return false;
 	}
 

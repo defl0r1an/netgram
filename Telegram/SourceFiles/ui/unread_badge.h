@@ -81,6 +81,7 @@ public:
 		const style::color *direct = nullptr;
 		const style::color *premiumFg = nullptr;
 		Fn<void()> customEmojiRepaint;
+		Fn<void()> emojiStatusRepaint;
 		crl::time now = 0;
 		bool prioritizeVerification = false;
 		bool bothVerifyAndStatus = false;
@@ -88,7 +89,7 @@ public:
 		bool spam = false;
 	};
 	int drawGetWidth(QPainter &p, Descriptor &&descriptor);
-	[[nodiscard]] QRect emojiStatusRect() const;
+	[[nodiscard]] QRect emojiStatusRect(int outerWidth = 0) const;
 	void paintEmojiStatusFrame(QPainter &p, crl::time now, bool paused);
 	void paintEmojiStatusFrame(
 		QPainter &p,

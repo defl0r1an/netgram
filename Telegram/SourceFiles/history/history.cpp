@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history.h"
+#include "netgram/chat_privacy.h"
 
 #include "api/api_ai_compose_styles.h"
 #include "api/api_chat_participants.h"
@@ -711,6 +712,16 @@ not_null<HistoryItem*> History::addNewMessage(
 		newMessage);
 	if (wasDeleted) {
 		item->markDeletedBySender();
+		if (Netgram::Privacy::RetentionBlocked(peer)) {
+			// addNewMessage returns a live item. Clear a late copy after delivery.
+			const auto account = &session();
+			crl::on_main(account, [account, id = item->fullId()] {
+				if (const auto target = account->data().message(id);
+						target && target->isDeletedBySender()) {
+					account->data().destroyMessageWithCacheCleanup(target);
+				}
+			});
+		}
 	}
 	if (type == NewMessageType::Existing || item->mainView()) {
 		return item;

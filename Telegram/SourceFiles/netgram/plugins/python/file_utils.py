@@ -317,6 +317,9 @@ class FilesController:
             entry = cls._registrations.get(ext)
         if entry is None:
             return False
+        import extera_host
+        if not extera_host._permits(entry["plugin"], "files.events", "messages.read"):
+            return False
         info = entry["info"]
         try:
             where = FilesController._place(place)
@@ -330,7 +333,6 @@ class FilesController:
         args = FilesController.OnClickArgs(place=where, file=exd_java.File(str(path)),
                                            file_name=os.path.basename(str(path)), message=message,
                                            activity=activity, parent_fragment=fragment)
-        import extera_host
         with extera_host.owner_scope(entry["plugin"]):
             info.on_click(args)
         return True

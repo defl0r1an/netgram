@@ -12,7 +12,7 @@ class PeerData;
 
 namespace Netgram::Plugins {
 
-inline constexpr auto kSdkVersion = "1.4.6.2";
+inline constexpr auto kSdkVersion = "1.5.0";
 
 enum class SendStrategy {
 	Default,
@@ -77,6 +77,7 @@ void NotifyScreen(const QString &screen, int64 dialogId);
 void NotifyPlayerShown(bool shown);
 void RegisterComposeField(
 	QObject *guard,
+	Fn<History*()> history,
 	Fn<QString()> get,
 	Fn<void(const QString&, bool)> set);
 [[nodiscard]] std::vector<std::pair<int, QString>> PlayerMenuItems();

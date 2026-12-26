@@ -5,6 +5,7 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
+#include "netgram/chat_privacy.h"
 #include "data/data_histories.h"
 
 #include "api/api_text_entities.h"
@@ -738,33 +739,20 @@ void Histories::reportPendingDeliveries() {
 void Histories::sendReadRequests() {
 	DEBUG_LOG(("Reading: send requests with count %1.").arg(_states.size()));
 
-	// netgram sendReadMessages
-	const auto &ghost = AyuSettings::ghost(&_owner->session());
-	if (!ghost.sendReadMessages()) {
-		DEBUG_LOG(("[netgram] Don't read messages"));
-		_readRequestsTimer.cancel();
-		auto histories = std::vector<not_null<History*>>();
-		histories.reserve(_states.size());
-		for (auto &[history, state] : _states) {
-			state.willReadTill = 0;
-			state.willReadWhen = 0;
-			histories.push_back(history);
-		}
-		for (const auto history : histories) {
-			checkEmptyState(history);
-		}
-		return;
-	}
-
 	if (_states.empty()) {
 		return;
 	}
 	const auto now = crl::now();
 	auto next = std::optional<crl::time>();
+	auto skipped = std::vector<not_null<History*>>();
 	for (auto &[history, state] : _states) {
 		if (!state.willReadTill) {
 			DEBUG_LOG(("Reading: skipping zero till."));
 			continue;
+		} else if (!Netgram::Privacy::SendRead(history->peer)) {
+			state.willReadTill = 0;
+			state.willReadWhen = 0;
+			skipped.push_back(history);
 		} else if (state.willReadWhen <= now) {
 			DEBUG_LOG(("Reading: sending with till %1."
 				).arg(state.willReadTill.bare));
@@ -773,6 +761,9 @@ void Histories::sendReadRequests() {
 			DEBUG_LOG(("Reading: scheduling for later send."));
 			next = state.willReadWhen;
 		}
+	}
+	for (const auto history : skipped) {
+		checkEmptyState(history);
 	}
 	if (next.has_value()) {
 		_readRequestsTimer.callOnce(*next - now);

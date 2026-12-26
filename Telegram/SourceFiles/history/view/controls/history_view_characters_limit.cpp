@@ -7,7 +7,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/controls/history_view_characters_limit.h"
 
+#include "ayu/ayu_settings.h"
 #include "ui/rect.h"
+#include "ui/widgets/fields/input_field.h"
+#include "styles/style_widgets.h"
 
 #include "styles/style_chat_helpers.h"
 
@@ -33,17 +36,18 @@ CharactersLimitLabel::CharactersLimitLabel(
 , _widgetToAlign(widgetToAlign)
 , _position((align == style::al_top)
 	? Fn<void(int, const QRect &)>([=](int height, const QRect &g) {
-		const auto w = textMaxWidth();
+		const auto w = width();
 		move(
 			g.x() + (g.width() - w) / 2 + margins.left(),
 			rect::bottom(g) + margins.top());
 	})
 	: Fn<void(int, const QRect &)>([=](int height, const QRect &g) {
-		const auto w = textMaxWidth();
+		const auto w = width();
 		move(
 			g.x() + (g.width() - w) / 2 + margins.left(),
 			g.y() - height - margins.bottom());
 	})) {
+	setAttribute(Qt::WA_TransparentForMouseEvents);
 	Expects((align == style::al_top) || align == style::al_bottom);
 	rpl::combine(
 		Ui::RpWidget::heightValue(),
@@ -52,7 +56,10 @@ CharactersLimitLabel::CharactersLimitLabel(
 }
 
 void CharactersLimitLabel::setLeft(int value) {
-	const auto orderChanged = (CountDigits(value) != CountDigits(_lastValue));
+	const auto orderChanged = !_initialized
+		|| (CountDigits(value) != CountDigits(_lastValue))
+		|| ((value > 0) != (_lastValue > 0));
+	_initialized = true;
 	_lastValue = value;
 
 	if (value > 0) {
@@ -67,6 +74,37 @@ void CharactersLimitLabel::setLeft(int value) {
 	if (orderChanged) {
 		_position(height(), _widgetToAlign->geometry());
 	}
+}
+
+void InstallTextCounter(not_null<Ui::InputField*> field) {
+	const auto label = Ui::CreateChild<Ui::FlatLabel>(
+		field.get(),
+		QString(),
+		st::defaultInputFieldLimit);
+	label->setAttribute(Qt::WA_TransparentForMouseEvents);
+	const auto space = st::defaultInputFieldLimit.style.font->width(
+		u"0000 "_q);
+	const auto update = [=] {
+		const auto enabled = AyuSettings::getInstance().showCharacterCounter();
+		label->setVisible(enabled && !field->getLastText().isEmpty());
+		if (enabled) {
+			label->setText(QString::number(Ui::ComputeFieldCharacterCount(field)));
+		}
+	};
+	AyuSettings::getInstance().showCharacterCounterValue(
+	) | rpl::on_next([=](bool enabled) {
+		field->setAdditionalMargins({ 0, 0, enabled ? space : 0, 0 });
+		update();
+	}, label->lifetime());
+	field->changes() | rpl::on_next(update, label->lifetime());
+	rpl::combine(
+		field->sizeValue(),
+		label->sizeValue()
+	) | rpl::on_next([=](QSize, QSize) {
+		label->moveToRight(0, field->st().textMargins.top()
+			+ field->st().style.font->ascent
+			- st::defaultInputFieldLimit.style.font->ascent);
+	}, label->lifetime());
 }
 
 } // namespace HistoryView::Controls
