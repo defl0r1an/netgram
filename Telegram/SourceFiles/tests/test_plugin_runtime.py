@@ -38,6 +38,66 @@ class Echo(BasePlugin):
         return HookResult(HookStrategy.MODIFY, params=params)
 '''
 
+class BundledMetadataTests(unittest.TestCase):
+    def setUp(self):
+        import _bundled_metadata as migration
+        self.module = migration
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        package = root / "netgram"
+        package.mkdir()
+        site = root / "Lib" / "site-packages"
+        self.old = site / "soupsieve-4.1.5.dist-info"
+        self.saved = self.old.with_suffix(".dist-info.netgram-old")
+        self.current = site / "soupsieve-4.1.6.dist-info"
+        (self.old / "licenses").mkdir(parents=True)
+        for name in migration._FILES:
+            (self.old / name).write_bytes(name.encode())
+        self.current.mkdir()
+        (self.current / "METADATA").write_bytes(b"Name: soupsieve\nVersion: 4.1.6\n")
+        self.enterContext(mock.patch.object(migration, "__file__", str(package / "_bundled_metadata.py")))
+        fake_sys = types.SimpleNamespace(base_prefix=str(root), flags=types.SimpleNamespace(isolated=True))
+        self.enterContext(mock.patch.object(migration, "sys", fake_sys))
+        self.enterContext(mock.patch.object(migration, "os", types.SimpleNamespace(name="nt")))
+        self.enterContext(mock.patch.object(migration, "_PREVIOUS", migration._fingerprint(self.old)))
+
+    def test_move_preserves_files_and_is_one_time(self):
+        self.assertTrue(self.module.retire_previous())
+        self.assertFalse(self.module.retire_previous())
+        self.assertFalse(self.old.exists())
+        self.assertTrue((self.current / "METADATA").is_file())
+        for name in self.module._FILES:
+            self.assertEqual((self.saved / name).read_bytes(), name.encode())
+
+    def test_changed_files_and_unrelated_paths_untouched(self):
+        extra = self.old / "custom.txt"
+        extra.write_text("user", encoding="utf-8")
+        self.assertFalse(self.module.retire_previous())
+        extra.unlink()
+        (self.old / "INSTALLER").write_bytes(b"manual")
+        self.assertFalse(self.module.retire_previous())
+        self.assertEqual((self.old / "INSTALLER").read_bytes(), b"manual")
+        self.assertFalse(self.saved.exists())
+
+    def test_requires_embedded_runtime_and_successor(self):
+        with mock.patch.object(self.module.sys.flags, "isolated", False):
+            self.assertFalse(self.module.retire_previous())
+        with mock.patch.object(self.module, "__file__", "outside.py"):
+            self.assertFalse(self.module.retire_previous())
+        (self.current / "METADATA").write_bytes(b"Name: unrelated\nVersion: 4.1.6\n")
+        self.assertFalse(self.module.retire_previous())
+        (self.current / "METADATA").unlink()
+        self.assertFalse(self.module.retire_previous())
+        self.assertTrue(self.old.is_dir())
+
+    def test_existing_backup_never_overwritten(self):
+        self.saved.mkdir()
+        self.assertFalse(self.module.retire_previous())
+        self.assertTrue(self.old.is_dir())
+        self.assertFalse(list(self.saved.iterdir()))
+
+
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

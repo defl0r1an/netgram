@@ -409,8 +409,10 @@ jobs:
             if (!(Test-Path -LiteralPath "$runtime\$file")) { throw "Python runtime is incomplete: $file" }
           }
           "NETGRAM_PYTHON_ROOT=$runtime" >> $env:GITHUB_ENV
-          & "$runtime\python.exe" -m pip install --only-binary=:all: --disable-pip-version-check requests beautifulsoup4 lxml pillow PyYAML packaging
+          & "$runtime\python.exe" -m pip install --only-binary=:all: --disable-pip-version-check --requirement "$env:TBUILD\$env:REPO_NAME\Telegram\build\netgram-python-requirements.txt"
           if ($LASTEXITCODE -ne 0) { throw 'Plugin SDK dependencies failed' }
+          & "$runtime\python.exe" -B -m pip check
+          if ($LASTEXITCODE -ne 0) { throw 'Inconsistent plugin SDK dependencies' }
           & "$runtime\python.exe" "$env:TBUILD\$env:REPO_NAME\Telegram\SourceFiles\tests\test_plugin_runtime.py"
           if ($LASTEXITCODE -ne 0) { throw 'Plugin runtime tests failed' }
           & "$runtime\python.exe" -B "$env:TBUILD\$env:REPO_NAME\Telegram\SourceFiles\tests\test_netgram_sdk_schema.py"

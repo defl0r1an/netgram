@@ -1853,6 +1853,9 @@ def _init(args):
     if args.get("require_native") and (args.get("sandbox_off")
                                        or not callable(getattr(_extera, "sbx_install", None))):
         raise RuntimeError("Native plugin sandbox unavailable")
+    if args.get("require_native") and os.name == "nt":
+        import _bundled_metadata
+        _bundled_metadata.retire_previous()
     PLUGINS_DIR = args["plugins"]
     SETTINGS_DIR = args["settings"]
     _safe_mode = bool(args.get("safe_mode"))

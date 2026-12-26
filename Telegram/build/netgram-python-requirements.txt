@@ -1,0 +1,13 @@
+# Windows x64, CPython 3.11.9. Direct and transitive plugin dependencies.
+beautifulsoup4==4.15.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+idna==3.22
+lxml==6.2.1
+packaging==26.4
+pillow==13.0.0
+PyYAML==6.0.5
+requests==2.34.2
+soupsieve==4.1.6
+typing_extensions==4.16.0
+urllib3==2.8.1
