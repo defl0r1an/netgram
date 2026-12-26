@@ -104,6 +104,10 @@ void SessionPrivate::restart() {
 	_transport.restart();
 }
 
+void SessionPrivate::checkConnection() {
+	_transport.checkConnection();
+}
+
 void SessionPrivate::restartNow(uint64 reInitGeneration) {
 	_transport.restartNow();
 	_sessionState.reInitGeneration = reInitGeneration;

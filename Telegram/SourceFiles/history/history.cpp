@@ -162,6 +162,9 @@ void CopyDraftForThread(
 		MsgId topicRootId,
 		PeerId monoforumPeerId,
 		bool suggestAllowed) {
+	if (to->textWithTags != from.textWithTags) {
+		to->aiApplied = false;
+	}
 	to->textWithTags = from.textWithTags;
 	to->reply = from.reply;
 	to->reply.topicRootId = topicRootId;

@@ -41,6 +41,7 @@ public:
 	void retryByTimer();
 	void waitConnectedFailed();
 	void waitReceivedFailed();
+	void checkConnection();
 	void waitBetterFailed();
 	void markConnectionOld();
 	void confirmBestConnection();
@@ -128,6 +129,8 @@ private:
 		bool oldConnection = true;
 		RuntimeTimer waitForConnectedTimer;
 		RuntimeTimer waitForReceivedTimer;
+		crl::time waitForReceivedDeadline = 0;
+		crl::time allowFastCheckAt = 0;
 		RuntimeTimer waitForBetterTimer;
 		crl::time waitForReceived = 0;
 		crl::time waitForReceivedStartedAt = 0;
@@ -135,6 +138,7 @@ private:
 		bool waitForReceivedExtended = false;
 		crl::time waitForConnected = 0;
 		crl::time waitForConnectedArmed = 0;
+		crl::time directAttemptStarted = 0;
 		crl::time firstSentAt = -1;
 		RuntimeTimer pingSender;
 		RuntimeTimer checkSentRequestsTimer;

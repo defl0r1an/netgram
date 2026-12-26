@@ -64,6 +64,8 @@ SessionMessageHandler::HandleResult SessionMessageHandler::handleBindResponse(
 			u"temporary key bound (id %1)"_q.arg(_owner->_sessionState.keyId));
 		_owner->_sessionState.data->queueNeedToResumeAndSend();
 		return HandleResult::Success;
+	case DcKeyBindState::BadTemporaryKey:
+		return HandleResult::DestroyTemporaryKey;
 	case DcKeyBindState::DefinitelyDestroyed:
 		if (_owner->destroyOldEnoughPersistentKey()) {
 			_owner->logMtprotoEvent(

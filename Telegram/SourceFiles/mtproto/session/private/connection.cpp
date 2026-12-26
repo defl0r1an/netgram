@@ -362,6 +362,11 @@ void SessionTransport::connectToServer(bool afterConfig) {
 	}
 
 	const auto bareDc = BareDcId(_owner->_shiftedDcId);
+	_timing.directAttemptStarted = 0;
+	if (_owner->_sessionState.options->proxy.type == ProxyData::Type::None) {
+		accumulate_max(_timing.waitForConnected, _owner->_instance->connectTimeoutHint(bareDc));
+		_timing.directAttemptStarted = crl::now();
+	}
 
 	// Before acquiring: a creator's key is its own until it is bound.
 	_owner->dropForgottenTemporaryKey();
@@ -583,6 +588,7 @@ void SessionTransport::onSentSome(uint64 size, bool behindUnanswered) {
 				DEBUG_LOG(("Checking connect for request with size %1 bytes, delay will be %2").arg(size).arg(remain));
 			}
 		}
+		_timing.waitForReceivedDeadline = crl::now() + remain;
 		_timing.waitForReceivedTimer.callOnce(remain);
 		_timing.waitForReceivedStartedAt = crl::now();
 		_timing.waitForReceivedExtended = false;
@@ -652,11 +658,42 @@ bool SessionTransport::extendWebProxyReceiveWait() {
 				.arg(now - startedAt)
 				.arg(verdict.details));
 	}
+	_timing.waitForReceivedDeadline = crl::now() + verdict.waitMore;
 	_timing.waitForReceivedTimer.callOnce(verdict.waitMore);
 	return true;
 }
 
+void SessionTransport::checkConnection() {
+	if (!_state.connection
+		|| !_owner->_sessionState.keyId
+		|| _owner->_authState.keyCreator
+		|| _owner->getState() != ConnectedState) {
+		return;
+	}
+	const auto budget = std::max<crl::time>(
+		1000,
+		2 * _state.connection->pingTime());
+	auto &requests = _owner->_requestState;
+	if (!requests.pingId || !_timing.waitForReceivedTimer.isActive()) {
+		if (!requests.pingIdToSend) {
+			requests.pingIdToSend = base::RandomValue<mtpPingId>();
+		}
+		_owner->tryToSend();
+	}
+	const auto now = crl::now();
+	if (requests.pingId
+		&& _timing.waitForReceivedTimer.isActive()
+		&& _timing.waitForReceivedDeadline > now + budget
+		&& _timing.firstSentAt < 0
+		&& _timing.allowFastCheckAt <= now
+		&& !_owner->haveSentBytes()) {
+		_timing.waitForReceivedDeadline = now + budget;
+		_timing.waitForReceivedTimer.callOnce(budget);
+	}
+}
+
 void SessionTransport::waitReceivedFailed() {
+	_timing.allowFastCheckAt = crl::now() + 30000;
 	Expects(_owner->_sessionState.options != nullptr);
 
 	_quietReconnect = false;
@@ -799,7 +836,17 @@ void SessionTransport::onConnected(
 		return restart();
 	}
 
-	_timing.waitForConnected = kMinConnectedTimeout;
+	if (const auto started = base::take(_timing.directAttemptStarted)) {
+		const auto elapsed = crl::now() - started;
+		auto learned = kMinConnectedTimeout;
+		while (learned < elapsed + elapsed / 4 && learned < kMaxConnectedTimeout) {
+			learned *= 2;
+		}
+		_owner->_instance->setConnectTimeoutHint(BareDcId(_owner->_shiftedDcId), learned);
+		_timing.waitForConnected = learned;
+	} else if (_owner->_sessionState.options->proxy.type != ProxyData::Type::None) {
+		_timing.waitForConnected = kMinConnectedTimeout;
+	}
 	_timing.waitForConnectedTimer.cancel();
 
 	const auto i = ranges::find(

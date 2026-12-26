@@ -313,7 +313,10 @@ constexpr auto kNvidiaNativeWaylandWsiSince = 545;
 		return {};
 	}
 	const auto info = rhi->driverInfo();
-	const auto software = (info.deviceType == QRhiDriverInfo::CpuDevice);
+	// Qt reports no device type on OpenGL, Mesa names its CPU rasterizers.
+	const auto software = (info.deviceType == QRhiDriverInfo::CpuDevice)
+		|| info.deviceName.contains("llvmpipe")
+		|| info.deviceName.contains("softpipe");
 	const auto compute = rhi->isFeatureSupported(QRhi::Compute);
 
 	// D3D11 guarantees typed UAV loads only for the single-channel 32-bit
