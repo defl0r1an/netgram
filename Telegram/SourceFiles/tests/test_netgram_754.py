@@ -56,6 +56,16 @@ def test_plugin_permissions():
         assert "IsLoginCodeChat" in section, entry
 
 
+def test_python_delayed_imports():
+    assert "/DELAYLOAD:python311.dll" in source(SRC.parent / "CMakeLists.txt")
+    native = source(PLUGINS / "plugins.cpp")
+    data_use = r"\b(?:PyExc_\w+|Py_RETURN_(?:TRUE|FALSE|NONE)|Py_(?:True|False|None)|PyBool_Check|Py\w+_CheckExact)\b"
+    assert not re.findall(data_use, native)
+    assert 'PyErr_SetString(permission, "Plugin audit hook unavailable")' in native
+    assert "PermissionError, ImportError)" in source(PYTHON / "exd_sandbox.py")
+    assert "return PyBool_FromLong(1);" in native
+
+
 def test_754_source_interfaces():
     rounding = source(SRC / "ayu/ui/ayu_userpic.cpp")
     assert "Ui::CachedCornersMasks(r)" in rounding

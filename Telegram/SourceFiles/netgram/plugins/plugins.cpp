@@ -965,7 +965,8 @@ PyObject *NativeSbxInstall(PyObject *self, PyObject *args) {
 	if (PySys_AddAuditHook(SandboxAudit, nullptr) < 0) {
 		Py_DECREF(empty);
 		if (!PyErr_Occurred()) {
-			PyErr_SetString(PyExc_RuntimeError, "Plugin audit hook unavailable");
+			// Delay-loaded python311.dll cannot supply static data imports.
+			PyErr_SetString(permission, "Plugin audit hook unavailable");
 		}
 		return nullptr;
 	}
@@ -1688,7 +1689,7 @@ PyObject *NativeComposeInfo(PyObject *self, PyObject *args) {
 
 PyObject *NativeComposeSet(PyObject *self, PyObject *args) {
 	if (!ScopeAllowed(u"compose_write"_q)) {
-		Py_RETURN_FALSE;
+		return PyBool_FromLong(0);
 	}
 	const char *text = nullptr;
 	int append = 0;
@@ -1697,7 +1698,7 @@ PyObject *NativeComposeSet(PyObject *self, PyObject *args) {
 	}
 	const auto current = ActiveComposeField();
 	if (!current || !current->history()) {
-		Py_RETURN_FALSE;
+		return PyBool_FromLong(0);
 	}
 	const auto owner = SandboxOwnerNow();
 	const auto guard = current->guard;
@@ -1710,7 +1711,7 @@ PyObject *NativeComposeSet(PyObject *self, PyObject *args) {
 			field->set(value, append != 0);
 		}
 	});
-	Py_RETURN_TRUE;
+	return PyBool_FromLong(1);
 }
 
 PyObject *NativePlayerState(PyObject *self, PyObject *args) {
@@ -1759,7 +1760,7 @@ PyObject *NativePlayerState(PyObject *self, PyObject *args) {
 
 PyObject *NativePlayerAction(PyObject *self, PyObject *args) {
 	if (!ScopeAllowed(u"player_control"_q)) {
-		Py_RETURN_FALSE;
+		return PyBool_FromLong(0);
 	}
 	const char *name = nullptr;
 	double value = 0.;
@@ -1768,7 +1769,7 @@ PyObject *NativePlayerAction(PyObject *self, PyObject *args) {
 		return nullptr;
 	}
 	if (!std::isfinite(value) || std::abs(value) > 9007199254740991.) {
-		Py_RETURN_FALSE;
+		return PyBool_FromLong(0);
 	}
 	const auto action = QString::fromUtf8(name);
 	crl::on_main([=] {
