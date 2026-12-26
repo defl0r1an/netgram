@@ -18,6 +18,7 @@ namespace Netgram::Appearance {
 
 void Build(Settings::Builder::SectionBuilder &builder);
 void Initialize();
+void NotifySystemTimeChanged();
 
 // An empty pack restores the bundled icons.
 [[nodiscard]] QByteArray CurrentPack();

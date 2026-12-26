@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/sandbox.h"
 #include "lang/lang_keys.h"
+#include "netgram/appearance.h"
 #include "platform/win/windows_app_user_model_id.h"
 #include "platform/win/windows_taskbar_buttons.h"
 #include "platform/win/tray_win.h"
@@ -222,6 +223,7 @@ bool WindowsIntegration::processEvent(
 		break;
 
 	case WM_TIMECHANGE:
+		Netgram::Appearance::NotifySystemTimeChanged();
 		Core::App().checkAutoLockIn(100);
 		break;
 

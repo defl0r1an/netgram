@@ -13,6 +13,8 @@
 #include "ui/userpic_view.h"
 #include "ui/widgets/fields/input_field.h"
 #include "netgram/appearance.h"
+#include "settings.h"
+#include "rpl/lifetime.h"
 #include "ui/filter_icons.h"
 #include "ui/style/style_core_icon.h"
 #include <array>
@@ -265,6 +267,21 @@ void SetupScenario(not_null<Runner*> runner) {
 				&& SnowLastDay(QDate(2027, 1, 14)) == QDate(2027, 1, 14)
 				&& SnowLastDay(QDate(2027, 1, 15)) == QDate(2028, 1, 14),
 				u"one-time snow expiry across new year"_q);
+			const auto snowPath = cWorkingDir() + u"tdata/appearance-snow-until"_q;
+			if (phase == u"hide"_q) {
+				auto expired = QFile(snowPath);
+				Check(expired.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+					&& expired.write("2000-01-14") == 10 && expired.flush(),
+					u"save expired snow preference"_q);
+			} else {
+				auto enabled = true;
+				auto lifetime = rpl::lifetime();
+				SnowEnabledValue() | rpl::on_next([&](bool value) {
+					enabled = value;
+				}, lifetime);
+				Check(!enabled && !QFile::exists(snowPath),
+					u"expired snow removed after restart"_q);
+			}
 			const auto snapshot = [] {
 				const auto &icons = Ui::LookupFilterIcon(Ui::FilterIcon::All);
 				return std::array<QImage, 4>{

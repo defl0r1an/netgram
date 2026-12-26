@@ -820,6 +820,14 @@ QDate SnowLastDay(QDate today) {
 	return (today <= january) ? january : january.addYears(1);
 }
 
+void NotifySystemTimeChanged() {
+	// Coalesce broadcasts to multiple windows. Recheck outside the native event.
+	auto &timer = State().deadline;
+	if (timer.isActive()) {
+		timer.start(1);
+	}
+}
+
 rpl::producer<bool> SnowEnabledValue() {
 	return State().snow.value();
 }

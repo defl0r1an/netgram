@@ -563,9 +563,9 @@ jobs:
                 'folder mask changed without resizing'
               )
               $expected += if ($phase -eq 'restore-and-install') {
-                @('KPM safe mode with clean profile', 'icon pack restored after restart', 'restore default icon pack', 'KPM consent scoped to the inspected file')
+                @('expired snow removed after restart', 'KPM safe mode with clean profile', 'icon pack restored after restart', 'restore default icon pack', 'KPM consent scoped to the inspected file')
               } else {
-                @('save sample icon pack', 'reject unknown icons, truncated and oversized packs atomically')
+                @('save expired snow preference', 'save sample icon pack', 'reject unknown icons, truncated and oversized packs atomically')
               }
               foreach ($check in $expected) {
                 if (!$log.Contains("TEST_RESULT: PASS: $check")) { throw "Missing verification: $check" }

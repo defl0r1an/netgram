@@ -169,6 +169,11 @@ def test_preflight_overlay():
         assert "KPM consent scoped to the inspected file" in scenario
         assert "topic still hidden after restart" in scenario
         assert "folder mask changed without resizing" in scenario
+        assert "save expired snow preference" in scenario
+        assert "expired snow removed after restart" in scenario
+        windows = source(SRC / "platform/win/integration_win.cpp")
+        clock = windows.split("case WM_TIMECHANGE:", 1)[1].split("break;", 1)[0]
+        assert "Netgram::Appearance::NotifySystemTimeChanged();" in clock
 
 
 if __name__ == "__main__":
