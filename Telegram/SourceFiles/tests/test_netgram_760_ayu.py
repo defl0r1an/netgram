@@ -155,6 +155,28 @@ def test_custom_switch_press_is_separate_from_checked_state():
     assert "checkView->setClock(" in notifications
 
 
+def test_forwarded_voice_caption_and_ephemeral_reply():
+    sync = source("ayu/features/forward/ayu_sync.cpp")
+    args = source("storage/localimageloader.h").split("struct VoiceArgs {", 1)[1].split("};", 1)[0]
+    assert "TextWithTags caption;" in args and "HistoryTranscription transcription;" in args
+    for sender in (sync, source("apiwrap.cpp")):
+        init = sender.split("FileLoadTask::VoiceArgs{", 1)[1].split("}", 1)[0]
+        names = re.findall(r"\.(\w+)\s*=", init)
+        positions = [args.index(" " + name + ";") if " " + name + ";" in args
+                     else args.index(" " + name + " =") for name in names]
+        assert positions == sorted(positions) and len(positions) == len(set(positions))
+    voice = method(sync, "void sendVoiceSync(")
+    assert ".duration = duration," in voice and ".caption = message.textWithTags" in voice
+    load = method(source("storage/localimageloader.cpp"), "FileLoadTask::FileLoadTask(VoiceArgs &&args)")
+    assert "_waveform(std::move(args.waveform))" in load
+    assert "_shapes(std::move(args.videoSource.shapes))" in load
+    assert "_caption(std::move(args.caption))" in load
+    assert "_transcription(std::move(args.transcription))" in load
+    rich = method(sync, "bool sendRichMessageSync(")
+    assert rich.index("StripEphemeralReply(sending);") < rich.index("if (sending.replyTo)")
+    assert "sending.mtpReplyTo()" in rich
+
+
 if __name__ == "__main__":
     for name, value in list(globals().items()):
         if name.startswith("test_") and callable(value):

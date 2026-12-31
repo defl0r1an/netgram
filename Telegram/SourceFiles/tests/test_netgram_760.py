@@ -53,6 +53,18 @@ def test_proxy_checks_keep_their_own_transport():
     assert "base::take(_timeDoneCallback)();" in source("mtproto/config/special_config_request.cpp")
 
 
+def test_sticker_lifetime_and_plugin_edit_follow_current_api():
+    stickers = source("chat_helpers/stickers_list_widget.cpp")
+    visible = stickers.split("void StickersListWidget::setupVisibleStickerAnimation(")[1].split("\n}")[0]
+    assert "ensureMediaCreated()" not in visible
+    assert visible.index("!itemVisible(info, index)") < visible.index("set.stickerWithMedia(index)")
+    assert visible.index("set.stickerWithMedia(index)") < visible.index("documentMedia->checkStickerSmall()")
+    plugin = source("netgram/plugins/plugins.cpp")
+    edit = plugin.split("PyObject *NativeEditMessage(")[1].split("\n}")[0]
+    assert "Api::EditTextMessage(" in edit and "Api::MediaEdit{" in edit
+    assert ".spoilered = item->media() && item->media()->hasSpoiler()" in edit
+
+
 def test_channel_recommendations_obey_both_privacy_rules():
     view = source("history/view/media/history_view_similar_channels.cpp")
     assert "MakeOpenLink(channel, parent()->history()->peer->id)" in view

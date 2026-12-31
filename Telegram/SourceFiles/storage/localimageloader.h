@@ -289,6 +289,7 @@ public:
 		bool video = false;
 		Api::RoundVideoSource videoSource;
 		FileLoadTo to;
+		TextWithTags caption;
 		HistoryTranscription transcription;
 	};
 

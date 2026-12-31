@@ -2660,13 +2660,11 @@ void StickersListWidget::setupVisibleStickerAnimation(
 		const SectionInfo &info,
 		int index) {
 	auto &set = shownSets()[info.section];
-	auto &sticker = set.stickers[index];
-	const auto document = sticker.document;
-	const auto data = document->sticker();
+	const auto data = set.stickers[index].document->sticker();
 	if (!data || !itemVisible(info, index)) {
 		return;
 	}
-	sticker.ensureMediaCreated();
+	auto &sticker = set.stickerWithMedia(index);
 	sticker.documentMedia->checkStickerSmall();
 	const auto kind = data->isWebm()
 		? PickerAnimationKind::StickerWebm

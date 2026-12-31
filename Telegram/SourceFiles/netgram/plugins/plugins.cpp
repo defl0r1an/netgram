@@ -2076,7 +2076,9 @@ PyObject *NativeEditMessage(PyObject *self, PyObject *args) {
 			[](const QString &error, mtpRequestId) {
 				LOG(("Plugins: edit message failed %1").arg(error));
 			},
-			item->media() && item->media()->hasSpoiler());
+			Api::MediaEdit{
+				.spoilered = item->media() && item->media()->hasSpoiler(),
+			});
 	});
 	return Py_BuildValue("");
 }
