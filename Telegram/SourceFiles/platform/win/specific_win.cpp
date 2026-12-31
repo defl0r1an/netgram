@@ -759,6 +759,53 @@ void ActivateOtherProcess(uint64 processId, uint64 windowId) {
 	}
 }
 
+bool LocalSocketPeerAllowed(qintptr descriptor) {
+	const auto pipe = reinterpret_cast<HANDLE>(descriptor);
+	auto flags = DWORD();
+	if (!pipe
+		|| pipe == INVALID_HANDLE_VALUE
+		|| ::GetFileType(pipe) != FILE_TYPE_PIPE
+		|| !::GetNamedPipeInfo(pipe, &flags, nullptr, nullptr, nullptr)) {
+		return false;
+	}
+	auto pid = ULONG();
+	const auto found = (flags & PIPE_SERVER_END)
+		? ::GetNamedPipeClientProcessId(pipe, &pid)
+		: ::GetNamedPipeServerProcessId(pipe, &pid);
+	if (!found || !pid) {
+		return false;
+	}
+	const auto peer = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+	if (!peer) {
+		return false;
+	}
+	const auto closePeer = gsl::finally([&] { ::CloseHandle(peer); });
+
+	struct UserInfo {
+		TOKEN_USER user;
+		BYTE storage[SECURITY_MAX_SID_SIZE];
+	};
+	const auto query = [](HANDLE process, UserInfo &info) {
+		auto token = HANDLE();
+		if (!::OpenProcessToken(process, TOKEN_QUERY, &token)) {
+			return false;
+		}
+		const auto closeToken = gsl::finally([&] { ::CloseHandle(token); });
+		auto bytes = DWORD();
+		return ::GetTokenInformation(
+			token,
+			TokenUser,
+			&info,
+			DWORD(sizeof(info)),
+			&bytes) != FALSE;
+	};
+	auto ours = UserInfo();
+	auto theirs = UserInfo();
+	return query(::GetCurrentProcess(), ours)
+		&& query(peer, theirs)
+		&& ::EqualSid(ours.user.User.Sid, theirs.user.User.Sid);
+}
+
 bool WaitForProcessExit(uint64 processId, crl::time timeout) {
 	const auto process = ::OpenProcess(
 		SYNCHRONIZE,

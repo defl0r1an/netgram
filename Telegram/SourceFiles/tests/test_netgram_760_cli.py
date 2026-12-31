@@ -49,6 +49,25 @@ def test_private_arguments_and_working_directory():
         assert private not in summary, private
 
 
+def test_windows_commands_check_both_ends_before_exchanging_data():
+    assert "inline bool LocalSocketPeerAllowed" not in source("platform/win/specific_win.h")
+    windows = source("platform/win/specific_win.cpp")
+    peer = windows.split("bool LocalSocketPeerAllowed(qintptr descriptor) {", 1)[1].split("\n}", 1)[0]
+    assert "GetNamedPipeInfo" in peer and "PIPE_SERVER_END" in peer
+    assert "GetNamedPipeClientProcessId" in peer and "GetNamedPipeServerProcessId" in peer
+    assert "PROCESS_QUERY_LIMITED_INFORMATION" in peer
+    assert "TOKEN_QUERY" in peer and "TokenUser" in peer
+    assert "query(::GetCurrentProcess(), ours)" in peer and "query(peer, theirs)" in peer
+    assert "EqualSid(ours.user.User.Sid, theirs.user.User.Sid)" in peer
+    assert "return true;" not in peer
+    sandbox = source("core/sandbox.cpp")
+    assert sandbox.index("_localServer.setSocketOptions(QLocalServer::UserAccessOption)") < sandbox.index("_localServer.listen(")
+    assert "LocalSocketPeerAllowed(client->socketDescriptor())" in sandbox
+    assert "LocalSocketPeerAllowed(_localSocket.socketDescriptor())" in sandbox
+    client = source("core/control/cli_control.cpp")
+    assert client.index("LocalSocketPeerAllowed(socket.socketDescriptor())") < client.index("socket.write(request)")
+
+
 def test_folder_batch_stays_interrupted_after_unlock_or_regrant():
     folders = source("core/control/folders_control.cpp")
     batch = folders.split("struct Batch {", 1)[1].split("\n};", 1)[0]
