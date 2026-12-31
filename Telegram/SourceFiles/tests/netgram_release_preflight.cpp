@@ -23,6 +23,7 @@
 #include "ui/filter_icons.h"
 #include "ui/style/style_core_icon.h"
 #include <array>
+#include <optional>
 #include "ui/abstract_button.h"
 #include <QtCore/QFile>
 #include <QtCore/QJsonArray>
@@ -56,6 +57,13 @@ namespace Test {
 namespace {
 
 constexpr auto kTopicId = MsgId(101);
+
+struct StartupPreferences {
+	bool pixels = false;
+	bool plain = false;
+};
+
+std::optional<StartupPreferences> LoadedPreferences;
 
 void ActivateButton(QWidget *widget) {
 	// Offscreen Qt has no real pointer. Invoke the same enabled button callback.
@@ -117,6 +125,15 @@ QJsonObject InstalledFixture() {
 }
 
 } // namespace
+
+void CapturePreferencesForPreflight() {
+	Expects(!LoadedPreferences.has_value());
+	const auto &settings = Core::App().settings();
+	LoadedPreferences = StartupPreferences{
+		.pixels = settings.notificationPixels(),
+		.plain = settings.plainMode(),
+	};
+}
 
 void SetupScenario(not_null<Runner*> runner) {
 	const auto phase = qEnvironmentVariable("NETGRAM_PREFLIGHT_PHASE");
@@ -450,13 +467,35 @@ void SetupScenario(not_null<Runner*> runner) {
 					u"notifications: mosaic scale and original frame"_q);
 				auto &settings = Core::App().settings();
 				const auto first = (phase == u"hide"_q);
+				// This fixture has no server authorization across launches.
+				// The production startup reads preferences before clearing
+				// them on last logout. Never write a fake login to skip it.
+				Check(LoadedPreferences && LoadedPreferences->pixels == !first,
+					u"notifications: startup pixels read from profile"_q);
+				Check(LoadedPreferences && LoadedPreferences->plain == !first,
+					u"notifications: startup Plain read from profile"_q);
 				if (first) {
 					Check(!settings.notificationPixels() && !settings.plainMode(),
 						u"notifications: opt-in"_q);
 				} else {
-					Check(settings.notificationPixels() && settings.plainMode(),
+					Check(LoadedPreferences && LoadedPreferences->pixels
+						&& LoadedPreferences->plain,
 						u"notifications: saved preference alongside Plain"_q);
+					if (!settings.notificationPixels() && !settings.plainMode()) {
+						Step(u"notifications: preferences cleared before fixture login"_q);
+					}
 				}
+				auto independent = Core::Settings();
+				independent.setNotificationPixels(first);
+				independent.setPlainMode(!first);
+				Check(independent.readPref<bool>("netgram/notificationPixels") == first
+					&& independent.readPref<bool>("plain_mode") == !first,
+					u"notifications: independent preference keys"_q);
+				independent.resetOnLastLogout();
+				Check(!independent.notificationPixels() && !independent.plainMode()
+					&& !independent.readPref<bool>("netgram/notificationPixels")
+					&& !independent.readPref<bool>("plain_mode"),
+					u"notifications: logout resets both preferences"_q);
 				settings.setNotificationPixels(first);
 				settings.setPlainMode(first);
 				Core::App().saveSettings();

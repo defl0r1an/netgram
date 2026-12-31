@@ -223,11 +223,10 @@ def test_targets_and_translations():
 def test_preflight_overlay():
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
-        for name in ("tests/prepare_netgram_release_preflight.py", "tests/netgram_release_preflight.cpp",
+        for name in ("tests/prepare_netgram_release_preflight.py", "tests/netgram_release_preflight.cpp", "test/test_agent.cpp",
                      "netgram/plugins/plugins.cpp", "netgram/plugins/plugins_ui.cpp"):
             (root / name).parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(SRC / name, root / name)
-        (root / "test").mkdir()
         subprocess.run([sys.executable, "-B", str(root / "tests/prepare_netgram_release_preflight.py")],
                        check=True)
         assert "CheckActivityForPreflight" in source(root / "netgram/plugins/plugins.cpp")

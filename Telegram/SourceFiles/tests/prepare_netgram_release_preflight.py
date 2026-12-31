@@ -149,6 +149,17 @@ def main():
 } // namespace Netgram::Plugins""",
     )
     native.write_text(bridge, encoding="utf-8")
+    # Observe the real settings read, before the unauthorised test profile
+    # reaches Domain::removePasscodeIfEmpty and resets last-account settings.
+    agent = ROOT / "test/test_agent.cpp"
+    hook = insert_once(
+        agent.read_text(encoding="utf-8"),
+        'bool ApplyStartupOverrides() {\n\tif (!Active()) {',
+        'void CapturePreferencesForPreflight();\n\nbool ApplyStartupOverrides() {\n\tif (!Active()) {',
+    )
+    before_scale = '\tconst auto value = qEnvironmentVariable("TDESKTOP_TEST_SCALE");'
+    hook = insert_once(hook, before_scale, '\tCapturePreferencesForPreflight();\n' + before_scale)
+    agent.write_text(hook, encoding="utf-8")
     overlay = Path(__file__).with_name("netgram_release_preflight.cpp")
     (ROOT / "test/test_scenario.cpp").write_bytes(overlay.read_bytes())
 

@@ -131,13 +131,12 @@ def test_preflight_is_injectable_without_changing_production_sources():
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         for name in (
-            "tests/prepare_netgram_release_preflight.py", "tests/netgram_release_preflight.cpp",
+            "tests/prepare_netgram_release_preflight.py", "tests/netgram_release_preflight.cpp", "test/test_agent.cpp",
             "netgram/plugins/plugins.cpp", "netgram/plugins/plugins_ui.cpp",
         ):
             target = root / name
             target.parent.mkdir(exist_ok=True, parents=True)
             target.write_bytes((SRC / name).read_bytes())
-        (root / "test").mkdir()
         subprocess.run([sys.executable, "-B", str(root / "tests/prepare_netgram_release_preflight.py")],
                        check=True, timeout=30)
         scenario = (root / "test/test_scenario.cpp").read_text(encoding="utf-8")
@@ -145,6 +144,24 @@ def test_preflight_is_injectable_without_changing_production_sources():
                        "CLI: private arguments omitted", "privacy: blocked views",
                        "topic hidden before restart"):
             assert marker in scenario
+        capture = "CapturePreferencesForPreflight"
+        assert capture not in source("test/test_agent.cpp")
+        agent = (root / "test/test_agent.cpp").read_text(encoding="utf-8")
+        assert agent.count(capture) == 2 and agent.count("\tCapturePreferencesForPreflight();") == 1
+        hook = agent.split("bool ApplyStartupOverrides() {", 1)[1].split("\n}", 1)[0]
+        assert hook.index("if (!Active())") < hook.index(capture) < hook.index("TDESKTOP_TEST_SCALE")
+        app = source("core/application.cpp")
+        run = app.split("void Application::run() {", 1)[1].split("\n}", 1)[0]
+        assert run.index("startLocalStorage();") < run.index("Test::ApplyStartupOverrides()")
+        snapshot = scenario.split("void CapturePreferencesForPreflight() {", 1)[1].split("\n}", 1)[0]
+        assert "Core::App().settings()" in snapshot
+        assert ".pixels = settings.notificationPixels()" in snapshot
+        assert ".plain = settings.plainMode()" in snapshot
+        assert "setNotificationPixels" not in snapshot and "setPlainMode" not in snapshot
+        assert scenario.count("LoadedPreferences = StartupPreferences{") == 1
+        assert "LoadedPreferences && LoadedPreferences->pixels == !first" in scenario
+        assert "LoadedPreferences && LoadedPreferences->plain == !first" in scenario
+        assert "independent.resetOnLastLogout()" in scenario
         assert "CheckActivityForPreflight" not in source("netgram/plugins/plugins.cpp")
         assert "CheckActivityForPreflight" in (root / "netgram/plugins/plugins.cpp").read_text(encoding="utf-8")
 
