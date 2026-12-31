@@ -60,17 +60,68 @@ def check_files(directory, expected):
     print("PASS files", directory.name, len(expected), flush=True)
 
 
-def running(exe):
-    # Учитываем только запущенную копию из текущего тестового каталога.
-    command = ("Get-Process -Name netgram -ErrorAction SilentlyContinue "
-               "| Where-Object { $_.Path -eq $env:NETGRAM_TEST_EXE } "
-               "| Select-Object -ExpandProperty Id")
+def client_identity(exe):
+    # PID может быть переиспользован. Сверяем также путь и время создания.
+    command = r"""
+    $ErrorActionPreference = 'Stop'
+    $clients = @(
+        foreach ($p in [System.Diagnostics.Process]::GetProcessesByName('netgram')) {
+            try {
+                $created = $p.StartTime.ToFileTimeUtc()
+                $path = $p.MainModule.FileName
+                if ($p.HasExited) { continue }
+                if (!$path) { throw 'Cannot determine executable path' }
+                if ($path -eq $env:NETGRAM_TEST_EXE) {
+                    @{ id = $p.Id; created = $created }
+                }
+            } catch {
+                if (!$p.HasExited) { throw }
+            } finally {
+                $p.Dispose()
+            }
+        }
+    )
+    ConvertTo-Json -InputObject $clients -Compress
+    """
     result = subprocess.run(
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", command],
         env={**os.environ, "NETGRAM_TEST_EXE": str(exe)},
         capture_output=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
     )
-    return result.stdout.strip().isdigit()
+    if result.returncode:
+        raise RuntimeError(f"Process lookup failed for {exe}: pwsh returned {result.returncode}")
+    try:
+        clients = json.loads(result.stdout)
+    except ValueError as error:
+        raise RuntimeError(f"Invalid process lookup response for {exe}") from error
+    if not isinstance(clients, list) or len(clients) > 1:
+        raise RuntimeError(f"Ambiguous process lookup for {exe}: {clients!r}")
+    if not clients:
+        return None
+    client = clients[0]
+    if not isinstance(client, dict) or not all(
+        type(client.get(key)) is int and client[key] > 0 for key in ("id", "created")
+    ):
+        raise RuntimeError(f"Invalid process identity for {exe}: {client!r}")
+    return client["id"], client["created"]
+
+
+def quit_restarted_client(exe, profile, identity):
+    # Пока основной процесс не открыл сокет, --quit может вернуть 0 без доставки.
+    until = time.monotonic() + 45
+    attempts = 0
+    while True:
+        current = client_identity(exe)
+        if current is None and attempts:
+            return
+        if current != identity:
+            raise RuntimeError(f"Restarted client {identity} disappeared or changed to {current}")
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"Client {identity} still running after {attempts} quit requests: {exe}")
+        run(exe, "--workdir", profile, "--quit", timeout=min(remaining, 30))
+        attempts += 1
+        time.sleep(2)
 
 
 def upgrade(location, package, profile, expected, version):
@@ -91,18 +142,16 @@ def upgrade(location, package, profile, expected, version):
     run(exe, "-workdir", profile, "-quit", timeout=150)
     until = time.monotonic() + 120
     while time.monotonic() < until:
-        if not ready.exists() and not (stage / "temp").exists() and running(exe):
-            break
+        if not ready.exists() and not (stage / "temp").exists():
+            identity = client_identity(exe)
+            if identity is not None:
+                break
         time.sleep(1)
     else:
         raise RuntimeError(f"Restart missing for {location.name}, package remains: {ready.exists()}")
     assert digest(exe) == expected[Path("netgram.exe")]
     assert "netgram " + version + " Stable" in run(exe, "--version")
-    run(exe, "--workdir", profile, "--quit", timeout=45)
-    until = time.monotonic() + 40
-    while running(exe) and time.monotonic() < until:
-        time.sleep(1)
-    assert not running(exe)
+    quit_restarted_client(exe, profile, identity)
     assert marker.read_bytes() == data
     check_files(location, expected)
     print("PASS signed package and restart", location.name, flush=True)

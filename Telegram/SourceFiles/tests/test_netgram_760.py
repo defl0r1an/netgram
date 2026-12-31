@@ -40,6 +40,19 @@ def test_new_sensitive_calls_are_private():
     assert "base::take(to.hideLeaf)" in dump and 'to.add("[HIDDEN]")' in dump
 
 
+def test_resolved_http_service_follows_the_connected_route():
+    abstract = source("mtproto/transport/connection_abstract.cpp")
+    assert "ConnectionPointer::New<HttpConnection>" in abstract
+    assert "ConnectionPointer::New<ResolvingConnection>" in abstract
+    resolver = source("mtproto/proxy/resolving_connection.cpp")
+    request = resolver.split("ResolvingConnection::serviceRequest() const")[1].split("\n}")[0]
+    assert "_connected && _child" in request
+    assert "_child->serviceRequest()" in request
+    assert "TransportServiceRequest::None" in request
+    needed = resolver.split("ResolvingConnection::serviceRequestNeeded(")[1].split("\n}")[0]
+    assert "_connected && _child && _child->serviceRequestNeeded(request)" in needed
+
+
 def test_proxy_checks_keep_their_own_transport():
     socket = source("mtproto/details/mtproto_web_proxy_socket.cpp")
     assert "Transport::ForCheck(proxy, _checkLifetime)" in socket

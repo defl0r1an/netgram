@@ -1110,6 +1110,17 @@ void ResolvingConnection::markProxyMtprotoPayloadReceived() {
 	}
 }
 
+auto ResolvingConnection::serviceRequest() const -> TransportServiceRequest {
+	return (_connected && _child)
+		? _child->serviceRequest()
+		: TransportServiceRequest::None;
+}
+
+bool ResolvingConnection::serviceRequestNeeded(
+		TransportServiceRequest request) const {
+	return _connected && _child && _child->serviceRequestNeeded(request);
+}
+
 int32 ResolvingConnection::debugState() const {
 	if (!_connected && !_routeAttempts.empty()) {
 		return _routeAttempts.front().child->debugState();

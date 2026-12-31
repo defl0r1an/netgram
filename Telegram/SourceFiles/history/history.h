@@ -160,6 +160,7 @@ public:
 	void destroyMessagesBySublist(
 		not_null<PeerData*> sublistPeer,
 		MsgId tillId = 0);
+	void destroyDeletedMessages(MsgId topicRootId);
 
 	void unpinMessagesFor(MsgId topicRootId, PeerId monoforumPeerId);
 

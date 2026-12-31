@@ -67,6 +67,21 @@ def test_single_visible_folder_and_undo_preserve_local_tail():
     assert "list.size() && !list[0].id()" in strip
 
 
+def test_archive_undo_does_not_reset_a_custom_tab_on_acknowledgement():
+    archive = method(source("dialogs/dialogs_archive.cpp"), "void ArchiveChats(")
+    assert "toggleHistoriesArchived(restore, false, done)" in archive
+    toggle = method(source("apiwrap.cpp"), "void ApiWrap::toggleHistoriesArchived(")
+    callbacks, local = toggle.split("}).afterRequest(after).send();", 1)
+    assert "activeWindow()" not in callbacks and "setActiveChatsFilter(" not in callbacks
+    before, after = local.split("move(history, archived);", 1)
+    assert "if (!archived && AyuSettings::getInstance().hideAllChatsFolder())" in before
+    assert "&& &controller->session() == _session.get()" in before
+    assert "&& controller->openedFolder().current()" in before
+    assert "leaveArchive = base::make_weak(controller)" in before
+    assert after.index("if (leaveArchive)") < after.index("leaveArchive->setActiveChatsFilter(")
+    assert "chatsFilters().defaultId()" in after
+
+
 def test_reactions_refreshed_when_visibility_changes():
     widget = source(VIEW + "history_view_list_widget.cpp")
     changes = widget.split("FiltersCacheController::updates()", 1)[1].split("}, lifetime());", 1)[0]
@@ -153,6 +168,22 @@ def test_custom_switch_press_is_separate_from_checked_state():
     assert "Ui::SettingsButton::paintEvent(e)" in split
     assert "toggle->checkView()" in method(notifications, "SplitToggle SetupSplitToggle(")
     assert "checkView->setClock(" in notifications
+
+
+def test_clear_deleted_messages_includes_detached_topic_items_only_when_selected():
+    menu = source("ayu/ui/context_menu/context_menu.cpp")
+    clear = method(menu, "Fn<void()> ClearDeletedMessagesHandler(")
+    assert "->blocks" not in clear
+    assert clear.index("AyuMessages::clearDeletedMessages(peer, topicId);") < clear.index(
+        "peer->owner().history(peer)->destroyDeletedMessages(")
+    assert "MsgId(topicId)" in clear
+    assert "void destroyDeletedMessages(MsgId topicRootId);" in source("history/history.h")
+    purge = method(source("history/history.cpp"), "void History::destroyDeletedMessages(")
+    assert "for (const auto &message : _items)" in purge and "mainView()" not in purge
+    assert "message->isDeleted()" in purge and "isDeletedBySender()" not in purge
+    assert "(!topicRootId || message->topicRootId() == topicRootId)" in purge
+    assert purge.index("toDestroy.push_back(message.get());") < purge.index(
+        "owner().notifyItemsAboutToBeDestroyed(toDestroy);") < purge.index("item->destroy();")
 
 
 def test_forwarded_voice_caption_and_ephemeral_reply():

@@ -49,6 +49,54 @@ def test_private_arguments_and_working_directory():
         assert private not in summary, private
 
 
+def test_folder_batch_stays_interrupted_after_unlock_or_regrant():
+    folders = source("core/control/folders_control.cpp")
+    batch = folders.split("struct Batch {", 1)[1].split("\n};", 1)[0]
+    assert "bool interrupted = false;" in batch and "rpl::lifetime permissionLifetime;" in batch
+    assert batch.index("base::take(callback)") < batch.index("permissionLifetime.destroy()")
+    assert "reply(LocalAutomationAllowed() && !interrupted && context" in batch
+    assert 'Response({}, u"INTERRUPTED"_q)' in batch
+    start = folders.split("const auto batch = std::make_shared<Batch>(", 1)[1]
+    watch, request = start.split("MTPmessages_GetDialogFilters()", 1)
+    assert "std::weak_ptr<Batch>(batch)" in watch
+    assert "passcodeLockValue()" in watch and "localAutomationEnabledValue()" in watch
+    assert "rpl::on_next([weak]" in watch and "weak.lock()" in watch
+    assert watch.index("locked || !enabled") < watch.index("current->interrupted = true;")
+    assert watch.index("current->interrupted = true;") < watch.index("current->respond({});")
+    assert watch.index("batch->permissionLifetime") < watch.index("if (batch->interrupted)")
+    assert "->interrupted = false" not in folders
+    assert "batch->respond(Response(result, error.type()))" in request
+    process = folders.split("void Process(", 1)[1].split("} // namespace", 1)[0]
+    assert process.index("batch->interrupted") < process.index("Describe(") < process.index("Save(batch)")
+    save = folders.split("void Save(", 1)[1].split("QString Prepare(", 1)[0]
+    assert save.index("batch->interrupted") < save.index("api.request(")
+    assert save.index("filters.apply(") < save.index("Save(batch);")
+    assert "batch->respond(" in process and "batch->respond(" in save
+
+
+def test_local_control_respects_session_locks_without_retargeting_edits():
+    ctl = source("core/control/external_control.cpp")
+    gate = ctl.split("bool LocalAutomationAllowed()", 1)[1].split("\n}", 1)[0]
+    assert "passcodeLocked()" in gate and "localAutomationEnabled()" in gate
+    assert "simRestricted" not in gate and "termsLocked" not in gate
+    windows = ctl.split("CollectWindows() {", 1)[1].split("\n}", 1)[0]
+    assert windows.index("!controller || controller->locked()") < windows.index("result.push_back")
+    assert ctl.count("CollectWindows()") == 4
+    folders = source("core/control/folders_control.cpp")
+    restricted = folders.split("bool SessionRestricted(", 1)[1].split("\n}", 1)[0]
+    assert "session->updates().simRestricted()" in restricted
+    assert "session->termsLocked().has_value()" in restricted
+    select = folders.split("auto accounts = QJsonArray();", 1)[1]
+    assert select.index("++sessionCount") < select.index("if (SessionRestricted(current))")
+    assert select.index("continue;") < select.index("current->uniqueId()") < select.index("accounts.append(id)")
+    assert select.index("account.isUndefined() && sessionCount > 1") < select.index("Data::PremiumLimits(session)")
+    watch = select.split("MTPmessages_GetDialogFilters()", 1)[0]
+    assert "session->termsLockValue()" in watch and "simRestrictionChanges()" in watch
+    assert "locked || !enabled || termsLocked || simRestricted" in watch
+    assert folders.count("SessionRestricted(batch->session)") == 2
+    assert "&& !SessionRestricted(session)" in folders
+
+
 def test_startup_ghost_is_transient_and_applies_to_new_accounts():
     settings = source("ayu/ayu_settings.cpp")
     ghost = settings.split("AyuSettings::ghost(uint64 userId)", 1)[1].split("\n}", 1)[0]

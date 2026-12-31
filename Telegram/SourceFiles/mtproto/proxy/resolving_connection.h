@@ -44,6 +44,10 @@ public:
 	ProxyConnectionAttempt proxyConnectionAttempt() const override;
 	ProxyTransportFailure proxyTransportFailure() const override;
 
+	[[nodiscard]] TransportServiceRequest serviceRequest() const override;
+	[[nodiscard]] bool serviceRequestNeeded(
+		TransportServiceRequest request) const override;
+
 	int32 debugState() const override;
 
 	QString transport() const override;

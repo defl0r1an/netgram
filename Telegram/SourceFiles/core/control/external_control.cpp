@@ -160,7 +160,7 @@ void RequestEnableAutomation() {
 	auto result = std::vector<WindowEntry>();
 	for (const auto widget : QApplication::topLevelWidgets()) {
 		const auto controller = App().findWindow(widget);
-		if (!controller) {
+		if (!controller || controller->locked()) {
 			continue;
 		}
 		auto already = false;
@@ -219,7 +219,7 @@ void RequestEnableAutomation() {
 		return Error(u"no windows"_q);
 	}
 	const auto active = App().activeWindow();
-	auto current = 0;
+	auto current = -1;
 	for (auto i = 0, count = int(windows.size()); i != count; ++i) {
 		if (windows[i].controller.get() == active) {
 			current = i;

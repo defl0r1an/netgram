@@ -636,15 +636,6 @@ void ApiWrap::toggleHistoriesArchived(
 				_session->data().histories().requestDialogEntry(history);
 			}
 		}
-		if (applied && success && !archived && AyuSettings::getInstance().hideAllChatsFolder()) {
-			if (const auto window = Core::App().activeWindow()) {
-				if (const auto controller = window->sessionController();
-					controller && &controller->session() == _session.get()) {
-					const auto filters = &_session->data().chatsFilters();
-					controller->setActiveChatsFilter(filters->defaultId());
-				}
-			}
-		}
 		if (applied && !success && pinned) {
 			reloadPinnedDialogs(archived
 				? nullptr
@@ -663,9 +654,23 @@ void ApiWrap::toggleHistoriesArchived(
 	}).fail([=](const MTP::Error &error, mtpRequestId id) {
 		finish(id, false);
 	}).afterRequest(after).send();
+	auto leaveArchive = base::weak_ptr<Window::SessionController>();
+	if (!archived && AyuSettings::getInstance().hideAllChatsFolder()) {
+		const auto window = Core::App().activeWindow();
+		const auto controller = window ? window->sessionController() : nullptr;
+		if (controller
+			&& &controller->session() == _session.get()
+			&& controller->openedFolder().current()) {
+			leaveArchive = base::make_weak(controller);
+		}
+	}
 	for (const auto &history : histories) {
 		pending[history] = id;
 		move(history, archived);
+	}
+	if (leaveArchive) {
+		leaveArchive->setActiveChatsFilter(
+			_session->data().chatsFilters().defaultId());
 	}
 	if (pinned) {
 		_session->data().notifyPinnedDialogsOrderUpdated();

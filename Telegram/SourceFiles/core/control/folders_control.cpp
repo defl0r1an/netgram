@@ -7,9 +7,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/control/folders_control.h"
 
+#include "api/api_updates.h"
 #include "apiwrap.h"
 #include "core/application.h"
 #include "core/control/external_control.h"
+#include "core/core_settings.h"
 #include "data/data_chat_filters.h"
 #include "data/data_peer.h"
 #include "data/data_premium_limits.h"
@@ -20,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/filter_icons.h"
+#include "window/window_lock_widgets.h"
 
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QJsonArray>
@@ -33,6 +36,11 @@ namespace {
 
 constexpr auto kTitleLimit = 12;
 constexpr auto kColorCount = 7;
+
+[[nodiscard]] bool SessionRestricted(not_null<Main::Session*> session) {
+	return session->updates().simRestricted()
+		|| session->termsLocked().has_value();
+}
 
 [[nodiscard]] QJsonObject Icons() {
 	auto result = QJsonObject();
@@ -202,9 +210,21 @@ struct Plan {
 struct Batch {
 	not_null<Main::Session*> session;
 	QPointer<QObject> context;
-	Fn<void(QByteArray)> reply;
+	Fn<void(QByteArray)> callback;
 	Plan plan;
 	QJsonArray applied;
+	bool interrupted = false;
+	rpl::lifetime permissionLifetime;
+
+	void respond(QByteArray data) {
+		if (auto reply = base::take(callback)) {
+			permissionLifetime.destroy();
+			reply(LocalAutomationAllowed() && !interrupted && context
+				&& !SessionRestricted(session)
+				? std::move(data)
+				: Response({}, u"INTERRUPTED"_q));
+		}
+	}
 
 };
 
@@ -213,11 +233,13 @@ void Save(const std::shared_ptr<Batch> &batch) {
 	const auto reorder = (index == batch->plan.edits.size());
 	const auto finish = [=](QString error) {
 		batch->plan.result.insert("applied", batch->applied);
-		batch->reply(Response(batch->plan.result, error));
+		batch->respond(Response(batch->plan.result, error));
 	};
 	if (reorder && batch->plan.order.empty()) {
 		return finish({});
-	} else if (!batch->context || !LocalAutomationAllowed()) {
+	} else if (batch->interrupted
+		|| !batch->context || !LocalAutomationAllowed()
+		|| SessionRestricted(batch->session)) {
 		return finish(u"INTERRUPTED"_q);
 	}
 	const auto step = reorder
@@ -404,9 +426,11 @@ void Process(
 		const QJsonObject &input,
 		const MTPmessages_DialogFilters &data) {
 	const auto finish = [&](QString error = {}) {
-		batch->reply(Response(batch->plan.result, error));
+		batch->respond(Response(batch->plan.result, error));
 	};
-	if (!batch->context || !LocalAutomationAllowed()) {
+	if (batch->interrupted
+		|| !batch->context || !LocalAutomationAllowed()
+		|| SessionRestricted(batch->session)) {
 		return finish(u"INTERRUPTED"_q);
 	}
 	auto buffer = mtpBuffer();
@@ -512,9 +536,15 @@ QByteArray HandleFoldersControl(
 		return Response({ { "icons", Icons() } });
 	}
 	auto accounts = QJsonArray();
+	auto sessionCount = 0;
 	auto session = static_cast<Main::Session*>(nullptr);
 	for (const auto &entry : App().domain().accounts()) {
 		if (const auto current = entry.account->maybeSession()) {
+			// A lock must not redirect an untargeted edit to another account.
+			++sessionCount;
+			if (SessionRestricted(current)) {
+				continue;
+			}
 			const auto id = QString::number(current->uniqueId());
 			accounts.append(id);
 			if (account.isUndefined() || account.toString() == id) {
@@ -522,7 +552,7 @@ QByteArray HandleFoldersControl(
 			}
 		}
 	}
-	if (!session || (account.isUndefined() && accounts.size() > 1)) {
+	if (!session || (account.isUndefined() && sessionCount > 1)) {
 		const auto error = session
 			? u"ACCOUNT_REQUIRED"_q
 			: u"ACCOUNT_NOT_FOUND"_q;
@@ -559,13 +589,33 @@ QByteArray HandleFoldersControl(
 		Batch{
 			.session = session,
 			.context = context.get(),
-			.reply = [reply = std::move(reply)](QByteArray data) {
-				reply(LocalAutomationAllowed()
-					? std::move(data)
-					: Response({}, u"INTERRUPTED"_q));
-			},
+			.callback = std::move(reply),
 			.plan = { .result = result },
 		});
+	// A later unlock or permission grant must not resume this request.
+	const auto weak = std::weak_ptr<Batch>(batch);
+	rpl::combine(
+		App().passcodeLockValue(),
+		App().settings().localAutomationEnabledValue(),
+		session->termsLockValue(),
+		rpl::single(
+			session->updates().simRestricted()
+		) | rpl::then(session->updates().simRestrictionChanges())
+	) | rpl::on_next([weak](
+			bool locked,
+			bool enabled,
+			bool termsLocked,
+			bool simRestricted) {
+		if (locked || !enabled || termsLocked || simRestricted) {
+			if (const auto current = weak.lock()) {
+				current->interrupted = true;
+				current->respond({});
+			}
+		}
+	}, batch->permissionLifetime);
+	if (batch->interrupted) {
+		return {};
+	}
 	if (writing) {
 		pending = batch;
 	}
@@ -573,7 +623,7 @@ QByteArray HandleFoldersControl(
 			const MTPmessages_DialogFilters &data) {
 		Process(batch, verb, body, data);
 	}).fail([=](const MTP::Error &error) {
-		batch->reply(Response(result, error.type()));
+		batch->respond(Response(result, error.type()));
 	}).handleFloodErrors().send();
 	return {};
 }
