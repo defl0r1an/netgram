@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "data/data_peer.h"
 #include "main/main_session.h"
+#include "netgram/chat_privacy.h"
 #include "storage/storage_account.h"
 #include "apiwrap.h"
 
@@ -112,8 +113,10 @@ constexpr auto kMaxListViews = 10000;
 	return (action == u"like_post"_q) || (action == u"hide_post"_q);
 }
 
-[[nodiscard]] FullMsgId RatedPost(const MTPDinputFeedEvent &data) {
+[[nodiscard]] FullMsgId EventPost(const MTPDinputFeedEvent &data) {
 	const auto peer = data.vpeer().match([](const MTPDinputPeerChannel &data) {
+		return peerFromChannel(data.vchannel_id());
+	}, [](const MTPDinputPeerChannelFromMessage &data) {
 		return peerFromChannel(data.vchannel_id());
 	}, [](const auto &) {
 		return PeerId();
@@ -152,12 +155,28 @@ void WriteOrClear(
 
 } // namespace
 
+bool CanSendFeedEvent(const FeedEvent &event) {
+	if (event.action == FeedAction::LikePost
+		|| event.action == FeedAction::HidePost) {
+		return true;
+	}
+	return Netgram::Privacy::SendRead(event.peer)
+		&& (!event.contextPeer
+			|| event.contextPeer == event.peer->id
+			|| Netgram::Privacy::SendRead(
+				&event.peer->session(),
+				event.contextPeer));
+}
+
 FeedEvents::FeedEvents(not_null<ApiWrap*> api)
 : _session(&api->session())
 , _api(&api->instance())
 , _limit(kMaxPerRequest)
 , _timer([=] { send(); })
 , _ageTimer([=] { resend(); }) {
+	Netgram::Privacy::ReadPolicyChanges(_session) | rpl::on_next([=] {
+		discardPassiveEvents();
+	}, _privacyLifetime);
 	auto &local = _session->local();
 	auto events = ReadEvents(local.readPref<QByteArray>(kOutboxPref));
 	const auto held = ReadEvents(local.readPref<QByteArray>(kHeldPref));
@@ -166,17 +185,23 @@ FeedEvents::FeedEvents(not_null<ApiWrap*> api)
 	// A rating an hour old is not replayed: its call carries no time, and
 	// the post may have been rated again since, on another device.
 	const auto oldest = base::unixtime::now() - kMaxEventAge;
-	auto aged = false;
+	auto discarded = false;
 	for (auto &event : events) {
-		if (!IsRating(event)) {
+		if (IsRating(event)) {
+			if (EventEnd(event) > oldest) {
+				_ratings.push_back(std::move(event));
+			} else {
+				discarded = true;
+			}
+		} else if (Netgram::Privacy::SendRead(
+				_session,
+				EventPost(event.data()).peer)) {
 			_pending.push_back(std::move(event));
-		} else if (EventEnd(event) > oldest) {
-			_ratings.push_back(std::move(event));
 		} else {
-			aged = true;
+			discarded = true;
 		}
 	}
-	if (!held.isEmpty() || aged) {
+	if (!held.isEmpty() || discarded) {
 		save();
 		saveHeld();
 	}
@@ -198,7 +223,9 @@ void FeedEvents::add(
 		const FeedEvent &event,
 		TimeId eventTime,
 		std::optional<crl::time> duration) {
-	if (event.action == FeedAction::ListView) {
+	if (!CanSendFeedEvent(event)) {
+		return;
+	} else if (event.action == FeedAction::ListView) {
 		if (_listViews.size() >= kMaxListViews) {
 			_listViews.clear();
 		}
@@ -214,7 +241,7 @@ void FeedEvents::add(
 void FeedEvents::addTimed(
 		const FeedEvent &event,
 		rpl::producer<std::optional<crl::time>> duration) {
-	if (repeated(event)) {
+	if (!CanSendFeedEvent(event) || repeated(event)) {
 		return;
 	}
 	const auto eventTime = base::unixtime::now();
@@ -225,7 +252,9 @@ void FeedEvents::addTimed(
 			std::optional<crl::time>(kMaxHold))
 	) | rpl::take(1) | rpl::on_next([=](std::optional<crl::time> value) {
 		drop(id);
-		push(Serialize(event, eventTime, value, id));
+		if (CanSendFeedEvent(event)) {
+			push(Serialize(event, eventTime, value, id));
+		}
 		crl::on_main(this, [=] {
 			_timed.remove(id);
 		});
@@ -233,7 +262,9 @@ void FeedEvents::addTimed(
 }
 
 uint64 FeedEvents::hold(const FeedEvent &event) {
-	return hold(event, base::unixtime::now());
+	return CanSendFeedEvent(event)
+		? hold(event, base::unixtime::now())
+		: 0;
 }
 
 uint64 FeedEvents::hold(const FeedEvent &event, TimeId eventTime) {
@@ -288,13 +319,13 @@ void FeedEvents::push(MTPInputFeedEvent &&event) {
 void FeedEvents::sendRating(const MTPInputFeedEvent &event) {
 	const auto &data = event.data();
 	const auto randomId = data.vrandom_id()->v;
-	const auto post = RatedPost(data);
+	const auto post = EventPost(data);
 	const auto answered = [=] {
 		_ratings.removeIf([&](const MTPInputFeedEvent &event) {
 			return (event.data().vrandom_id()->v == randomId);
 		});
 		if (ranges::none_of(_ratings, [&](const MTPInputFeedEvent &event) {
-			return (RatedPost(event.data()) == post);
+			return (EventPost(event.data()) == post);
 		})) {
 			_lastRatings.remove(post);
 		}
@@ -317,13 +348,44 @@ void FeedEvents::sendRating(const MTPInputFeedEvent &event) {
 		)).done(answered).fail(fail).afterRequest(last).send();
 }
 
+void FeedEvents::discardPassiveEvents() {
+	// Serialized visits omit the chat the post was forwarded to. Invalidate
+	// the passive batch on a policy change without losing ratings or Undo.
+	_timer.cancel();
+	_ageTimer.cancel();
+	if (_requestId) {
+		_api.request(base::take(_requestId)).cancel();
+		_sending = 0;
+	}
+	_timed.clear();
+	_listViews.clear();
+	_lastKey = decltype(_lastKey)();
+	_lastTime = 0;
+	const auto held = _held.size();
+	for (auto i = _held.begin(); i != _held.end();) {
+		i = IsRating(i->second) ? std::next(i) : _held.erase(i);
+	}
+	if (_held.size() != held) {
+		saveHeld();
+	}
+	if (!_pending.isEmpty()) {
+		_pending.clear();
+		_saveQueued = true;
+	}
+	writeOutbox();
+	checkQuit();
+}
+
 // Events an hour old are dropped, but the ones in flight.
 bool FeedEvents::prune() {
 	const auto oldest = base::unixtime::now() - kMaxEventAge;
 	const auto from = _pending.begin() + _sending;
 	const auto till = std::remove_if(from, _pending.end(), [&](
 			const MTPInputFeedEvent &event) {
-		return EventEnd(event) <= oldest;
+		return EventEnd(event) <= oldest
+			|| !Netgram::Privacy::SendRead(
+				_session,
+				EventPost(event.data()).peer);
 	});
 	const auto result = (till != _pending.end());
 	_pending.erase(till, _pending.end());

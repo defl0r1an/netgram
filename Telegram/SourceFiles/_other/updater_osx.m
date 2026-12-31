@@ -95,6 +95,7 @@ int main(int argc, const char * argv[]) {
 	pid_t procId = 0;
 	BOOL update = YES, toSettings = NO, autoStart = NO, startInTray = NO;
 	BOOL customWorkingDir = NO;
+	BOOL ghost = NO, noLogFile = NO;
 	NSString *key = nil;
 	for (int i = 0; i < argc; ++i) {
 		if ([@"-workpath" isEqualToString:[NSString stringWithUTF8String:argv[i]]]) {
@@ -115,6 +116,10 @@ int main(int argc, const char * argv[]) {
 			autoStart = YES;
 		} else if ([@"-debug" isEqualToString:[NSString stringWithUTF8String:argv[i]]]) {
 			_debug = YES;
+		} else if ([@"-ghost" isEqualToString:[NSString stringWithUTF8String:argv[i]]]) {
+			ghost = YES;
+		} else if ([@"--no-log-file" isEqualToString:[NSString stringWithUTF8String:argv[i]]]) {
+			noLogFile = YES;
 		} else if ([@"-startintray" isEqualToString:[NSString stringWithUTF8String:argv[i]]]) {
 			startInTray = YES;
 		} else if ([@"-workdir_custom" isEqualToString:[NSString stringWithUTF8String:argv[i]]]) {
@@ -128,12 +133,6 @@ int main(int argc, const char * argv[]) {
 		customWorkingDir = NO;
 	}
 	openLog();
-	NSMutableArray *argsArr = [[NSMutableArray alloc] initWithCapacity:argc];
-	for (int i = 0; i < argc; ++i) {
-		[argsArr addObject:[NSString stringWithUTF8String:argv[i]]];
-	}
-	writeLog([[NSArray arrayWithObjects:@"Arguments: '", [argsArr componentsJoinedByString:@"' '"], @"'..", nil] componentsJoinedByString:@""]);
-	if (key) writeLog([@"Key: " stringByAppendingString:key]);
 	if (toSettings) writeLog(@"To Settings!");
 
 	if (procId) {
@@ -252,9 +251,13 @@ int main(int argc, const char * argv[]) {
 	NSMutableArray *args = [[NSMutableArray alloc] initWithObjects: @"-noupdate", nil];
 	if (toSettings) [args addObject:@"-tosettings"];
 	if (_debug) [args addObject:@"-debug"];
+	if (ghost) [args addObject:@"-ghost"];
+	if (noLogFile) [args addObject:@"--no-log-file"];
 	if (startInTray) [args addObject:@"-startintray"];
 	if (autoStart) [args addObject:@"-autostart"];
-	if (key) {
+	if ([key hasPrefix:@"-"]) {
+		[args addObject:[@"-key=" stringByAppendingString:key]];
+	} else if (key) {
 		[args addObject:@"-key"];
 		[args addObject:key];
 	}
@@ -262,7 +265,7 @@ int main(int argc, const char * argv[]) {
 		[args addObject:@"-workdir"];
 		[args addObject:workDir];
 	}
-	writeLog([[NSArray arrayWithObjects:@"Running application '", appPath, @"' with args '", [args componentsJoinedByString:@"' '"], @"'..", nil] componentsJoinedByString:@""]);
+	writeLog(@"Running application.");
 
 	for (int i = 0; i < 5; ++i) {
 		NSError *error = nil;

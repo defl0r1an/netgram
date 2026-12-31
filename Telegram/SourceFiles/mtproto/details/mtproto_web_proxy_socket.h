@@ -13,6 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/web_proxy/web_proxy_flow.h"
 
 #include <QtCore/QByteArray>
+#include <rpl/lifetime.h>
 
 namespace MTP::WebProxy {
 class Transport;
@@ -63,6 +64,7 @@ private:
 	const uint32 _streamId;
 	const WebProxy::StreamClass _streamClass;
 	const std::shared_ptr<WebProxy::StreamProbe> _probe;
+	rpl::lifetime _checkLifetime;
 	WebProxy::Transport *_transport = nullptr;
 	QByteArray _incoming;
 	int _incomingOffset = 0;

@@ -36,6 +36,10 @@ PRIVATE
     fonts/fonts.qrc
     qt_conf/win.qrc
 
+    ayu/ayu_material_switch.cpp
+    ayu/ayu_material_switch.h
+    ayu/ayu_switch_painter.cpp
+    ayu/ayu_switch_painter.h
     ayu/ayu_ui_settings.cpp
     ayu/ayu_ui_settings.h
 
@@ -244,6 +248,8 @@ PRIVATE
     ui/widgets/fields/input_field.cpp
     ui/widgets/fields/input_field.h
     ui/widgets/fields/input_method_commit.cpp
+    ui/widgets/fields/markdown_blockquotes.cpp
+    ui/widgets/fields/markdown_blockquotes.h
     ui/widgets/fields/masked_input_field.cpp
     ui/widgets/fields/masked_input_field.h
     ui/widgets/fields/number_input.cpp

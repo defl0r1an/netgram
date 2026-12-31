@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "data/data_chat.h"
+#include "ui/text/text_utilities.h"
 
 #include "api/api_invite_links.h"
 #include "apiwrap.h"
@@ -118,7 +119,7 @@ bool ChatData::anyoneCanAddMembers() const {
 }
 
 void ChatData::setName(const QString &newName) {
-	auto filteredName = newName;
+	auto filteredName = TextUtilities::SingleLine(newName);
 	const auto &settings = AyuSettings::getInstance();
 	if (settings.filterZalgo()) {
 		filteredName = filterZalgo(filteredName);

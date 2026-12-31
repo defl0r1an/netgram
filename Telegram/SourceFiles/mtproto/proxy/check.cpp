@@ -530,7 +530,9 @@ void StartProxyCheck(
 		state->mtproxyStealth = checkStealth;
 		state->mtproxySentProfile = checkStealth.tlsProfile;
 		state->mtproxyAttemptStartedAt = crl::now();
-		if (!MtProxy::EndpointEmpty(endpoint)) {
+		if (proxy.type == ProxyData::Type::Web) {
+			state->mtproxyAttempt.use = ProxyConnectionUse::ProxyCheck;
+		} else if (!MtProxy::EndpointEmpty(endpoint)) {
 			state->mtproxyPlan = MtProxy::MakeAttemptPlan(checkStealth);
 			state->mtproxySentProfile = state->mtproxyPlan.effectiveTlsProfile;
 			state->mtproxyAttempt = {
@@ -581,7 +583,8 @@ void StartProxyCheck(
 			begin();
 		}
 	};
-	if (proxy.type == ProxyData::Type::Mtproto) {
+	if (proxy.type == ProxyData::Type::Mtproto
+		|| proxy.type == ProxyData::Type::Web) {
 		const auto secret = proxy.secretFromMtprotoPassword();
 		setup(v4, secret);
 		start(

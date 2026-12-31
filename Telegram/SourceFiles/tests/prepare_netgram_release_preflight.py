@@ -118,6 +118,18 @@ def main():
 		peer, target, 0, 0, 0, mtpPrime(mtpc_vector), 1, 10, mtpPrime(mtpc_boolTrue) };
 	const auto counted = ActivityRequestAllowed(session, views);
 	views.back() = mtpPrime(mtpc_boolFalse);
+	for (const auto method : {
+			mtpc_agent_connect,
+			mtpc_agent_setModel,
+			mtpc_fragment_assignUsername,
+			mtpc_account_confirmSimBindNative,
+			mtpc_messages_reportReadMetrics,
+			mtpc_messages_reportFeedEvents,
+			mtpc_messages_reportMusicListen }) {
+		if (SandboxRequestAllowed(mtpBuffer{ mtpPrime(method) })) {
+			return false;
+		}
+	}
 	return counted == allowRead && ActivityRequestAllowed(session, views)
 		&& !ActivityRequestAllowed(session, views.mid(0, 9))
 		&& ActivityRequestAllowed(session, typing) != allowRead

@@ -28,3 +28,9 @@ Telegram/SourceFiles/tests/test_login_guard.py
 Telegram/SourceFiles/tests/test_picker_animation_scheduler.py
 Telegram/SourceFiles/tests/test_keep_deleted_messages.py
 Telegram/SourceFiles/tests/test_netgram_754.py
+Telegram/SourceFiles/tests/test_netgram_760_ayu.py
+Telegram/SourceFiles/tests/test_netgram_760_export_language.py
+Telegram/SourceFiles/tests/test_netgram_760_notifications.py
+Telegram/SourceFiles/tests/test_netgram_760_privacy.py
+Telegram/SourceFiles/tests/test_netgram_760.py
+Telegram/SourceFiles/tests/test_netgram_760_cli.py

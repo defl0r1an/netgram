@@ -70,30 +70,35 @@ GhostModeAccountSettings::GhostModeAccountSettings() {
 
 void GhostModeAccountSettings::setSendReadMessages(bool val) {
 	if (_sendReadMessages.current() == val) return;
+	_startupGhost.readMessages.reset();
 	_sendReadMessages = val;
 	AyuSettings::save();
 }
 
 void GhostModeAccountSettings::setSendReadStories(bool val) {
 	if (_sendReadStories.current() == val) return;
+	_startupGhost.readStories.reset();
 	_sendReadStories = val;
 	AyuSettings::save();
 }
 
 void GhostModeAccountSettings::setSendOnlinePackets(bool val) {
 	if (_sendOnlinePackets.current() == val) return;
+	_startupGhost.onlinePackets.reset();
 	_sendOnlinePackets = val;
 	AyuSettings::save();
 }
 
 void GhostModeAccountSettings::setSendUploadProgress(bool val) {
 	if (_sendUploadProgress.current() == val) return;
+	_startupGhost.uploadProgress.reset();
 	_sendUploadProgress = val;
 	AyuSettings::save();
 }
 
 void GhostModeAccountSettings::setSendOfflinePacketAfterOnline(bool val) {
 	if (_sendOfflinePacketAfterOnline.current() == val) return;
+	_startupGhost.offlinePacketAfterOnline.reset();
 	_sendOfflinePacketAfterOnline = val;
 	AyuSettings::save();
 }
@@ -136,11 +141,26 @@ void GhostModeAccountSettings::setSuggestGhostModeBeforeViewingStory(bool val) {
 }
 
 void GhostModeAccountSettings::setGhostModeEnabled(bool val) {
-	if (!_sendReadMessagesLocked.current()) _sendReadMessages = !val;
-	if (!_sendReadStoriesLocked.current()) _sendReadStories = !val;
-	if (!_sendOnlinePacketsLocked.current()) _sendOnlinePackets = !val;
-	if (!_sendUploadProgressLocked.current()) _sendUploadProgress = !val;
-	if (!_sendOfflinePacketAfterOnlineLocked.current()) _sendOfflinePacketAfterOnline = val;
+	if (!_sendReadMessagesLocked.current()) {
+		_startupGhost.readMessages.reset();
+		_sendReadMessages = !val;
+	}
+	if (!_sendReadStoriesLocked.current()) {
+		_startupGhost.readStories.reset();
+		_sendReadStories = !val;
+	}
+	if (!_sendOnlinePacketsLocked.current()) {
+		_startupGhost.onlinePackets.reset();
+		_sendOnlinePackets = !val;
+	}
+	if (!_sendUploadProgressLocked.current()) {
+		_startupGhost.uploadProgress.reset();
+		_sendUploadProgress = !val;
+	}
+	if (!_sendOfflinePacketAfterOnlineLocked.current()) {
+		_startupGhost.offlinePacketAfterOnline.reset();
+		_sendOfflinePacketAfterOnline = val;
+	}
 	AyuSettings::save();
 
 	if (val) {
@@ -184,11 +204,16 @@ void GhostModeAccountSettings::setSendOfflinePacketAfterOnlineLocked(bool val) {
 
 void to_json(nlohmann::json &j, const GhostModeAccountSettings &s) {
 	j = nlohmann::json{
-		{"sendReadMessages", s._sendReadMessages.current()},
-		{"sendReadStories", s._sendReadStories.current()},
-		{"sendOnlinePackets", s._sendOnlinePackets.current()},
-		{"sendUploadProgress", s._sendUploadProgress.current()},
-		{"sendOfflinePacketAfterOnline", s._sendOfflinePacketAfterOnline.current()},
+		{"sendReadMessages", s._startupGhost.readMessages.value_or(
+			s._sendReadMessages.current())},
+		{"sendReadStories", s._startupGhost.readStories.value_or(
+			s._sendReadStories.current())},
+		{"sendOnlinePackets", s._startupGhost.onlinePackets.value_or(
+			s._sendOnlinePackets.current())},
+		{"sendUploadProgress", s._startupGhost.uploadProgress.value_or(
+			s._sendUploadProgress.current())},
+		{"sendOfflinePacketAfterOnline", s._startupGhost.offlinePacketAfterOnline.value_or(
+			s._sendOfflinePacketAfterOnline.current())},
 		{"markReadAfterAction", s._markReadAfterAction.current()},
 		{"useScheduledMessages", s._useScheduledMessages.current()},
 		{"sendWithoutSound", s._sendWithoutSound.current()},
@@ -404,15 +429,6 @@ void AyuSettings::load() {
 		LOG(("netgram settings: failed to read settings file (not json-like)"));
 	}
 
-	if (cGhost()) {
-		auto &ghost = AyuSettings::ghost();
-		ghost._sendReadMessages = false;
-		ghost._sendReadStories = false;
-		ghost._sendOnlinePackets = false;
-		ghost._sendUploadProgress = false;
-		ghost._sendOfflinePacketAfterOnline = true;
-	}
-
 	settings.validate();
 }
 
@@ -445,7 +461,24 @@ GhostModeAccountSettings &AyuSettings::ghost(uint64 userId) {
 		it = settings._ghostAccounts.emplace(overriddenId, std::move(account)).first;
 	}
 
-	return *it->second;
+	auto &account = *it->second;
+	auto &startup = account._startupGhost;
+	if (cGhost() && !startup.applied) {
+		// Lazy application covers the first launch, too, including accounts
+		// created after settings were loaded in per-account mode.
+		startup.applied = true;
+		startup.readMessages = account.sendReadMessages();
+		startup.readStories = account.sendReadStories();
+		startup.onlinePackets = account.sendOnlinePackets();
+		startup.uploadProgress = account.sendUploadProgress();
+		startup.offlinePacketAfterOnline = account.sendOfflinePacketAfterOnline();
+		account._sendReadMessages = false;
+		account._sendReadStories = false;
+		account._sendOnlinePackets = false;
+		account._sendUploadProgress = false;
+		account._sendOfflinePacketAfterOnline = true;
+	}
+	return account;
 }
 
 GhostModeAccountSettings &AyuSettings::ghost() {

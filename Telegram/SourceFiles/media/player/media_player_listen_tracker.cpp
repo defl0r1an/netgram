@@ -12,11 +12,19 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_file_origin.h"
 #include "main/main_session.h"
 #include "media/audio/media_audio.h"
+#include "netgram/chat_privacy.h"
 
 namespace Media::Player {
 namespace {
 
 constexpr auto kReportDurationSecondsMin = TimeId(3);
+
+[[nodiscard]] bool CanReportListen(
+		not_null<DocumentData*> document,
+		FullMsgId contextId) {
+	return contextId
+		&& Netgram::Privacy::SendRead(&document->session(), contextId.peer);
+}
 
 } // namespace
 
@@ -29,13 +37,23 @@ void MusicListenTracker::update(const TrackState &state) {
 	if (!document || !document->isSong()) {
 		finalize();
 		return;
-	} else if (_document != document) {
+	}
+	const auto contextId = state.id.contextId();
+	if (_document != document || _contextId != contextId) {
 		finalize();
+		if (!CanReportListen(document, contextId)) {
+			return;
+		}
 		_document = document;
-		_contextId = state.id.contextId();
-		_listenedMs = 0;
-		_playing = false;
-		_pauseTimer.cancel();
+		_contextId = contextId;
+		Netgram::Privacy::ReadPolicyChanges(
+			&document->session()
+		) | rpl::on_next([=] {
+			if (!CanReportListen(document, contextId)) {
+				// Stop the interval without counting the hidden part later.
+				finalize();
+			}
+		}, _privacyLifetime);
 	}
 	const auto stopped = IsStopped(state.state);
 	const auto playing = !stopped && !IsPausedOrPausing(state.state);
@@ -65,6 +83,7 @@ void MusicListenTracker::finalize() {
 }
 
 void MusicListenTracker::report() {
+	_privacyLifetime.destroy();
 	const auto document = base::take(_document);
 	const auto contextId = base::take(_contextId);
 	const auto duration = static_cast<int>(base::take(_listenedMs) / 1000);
@@ -75,13 +94,17 @@ void MusicListenTracker::report() {
 	const auto origin = Data::FileOrigin(
 		Data::FileOriginMessage(contextId));
 	const auto send = [=](auto resend) -> void {
+		if (!CanReportListen(document, contextId)) {
+			return;
+		}
 		const auto usedFileReference = document->fileReference();
 		document->session().api().request(MTPmessages_ReportMusicListen(
 			document->mtpInput(),
 			MTP_int(duration)
 		)).fail([=](const MTP::Error &error) {
 			if (error.code() == 400
-				&& error.type().startsWith(u"FILE_REFERENCE_"_q)) {
+				&& error.type().startsWith(u"FILE_REFERENCE_"_q)
+				&& CanReportListen(document, contextId)) {
 				document->session().api().refreshFileReference(
 					origin,
 					[=](const auto &) {

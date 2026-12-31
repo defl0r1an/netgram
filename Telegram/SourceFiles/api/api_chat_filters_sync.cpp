@@ -302,6 +302,7 @@ void LocalFoldersSync::gotMessages(
 					MTP_inputPeerSelf(),
 					MTP_int(best[i].id),
 					MTP_string(text),
+					MTPVector<MTPTranscriptionTimestamp>(),
 					MTPInputMedia(),
 					MTPReplyMarkup(),
 					MTPVector<MTPMessageEntity>(),

@@ -61,7 +61,6 @@
 #include "netgram/plugins/plugin_trust.h"
 #include "media/player/media_player_instance.h"
 #include "media/audio/media_audio.h"
-#include "data/data_media_types.h"
 #include "data/data_document.h"
 #include "history/history_item_components.h"
 #include "data/data_photo.h"
@@ -1251,6 +1250,19 @@ PyObject *NativeSbxToast(PyObject *self, PyObject *args) {
 		return false;
 	}
 	static const auto denied = base::flat_set<mtpTypeId>{
+		mtpTypeId(mtpc_account_requestSimBindNative),
+		mtpTypeId(mtpc_account_confirmSimBindNative),
+		mtpTypeId(mtpc_account_reportSimStatus),
+		mtpTypeId(mtpc_fragment_assignUsername),
+		mtpTypeId(mtpc_agent_connect),
+		mtpTypeId(mtpc_agent_disconnect),
+		mtpTypeId(mtpc_agent_getSettings),
+		mtpTypeId(mtpc_agent_setModel),
+		mtpTypeId(mtpc_agent_setEffort),
+		mtpTypeId(mtpc_agent_setActiveProvider),
+		mtpTypeId(mtpc_messages_reportReadMetrics),
+		mtpTypeId(mtpc_messages_reportMusicListen),
+		mtpTypeId(mtpc_messages_reportFeedEvents),
 		mtpTypeId(mtpc_auth_acceptLoginToken),
 		mtpTypeId(mtpc_auth_exportLoginToken),
 		mtpTypeId(mtpc_auth_importLoginToken),

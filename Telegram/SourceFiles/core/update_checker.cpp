@@ -6,13 +6,11 @@ For license and copyright information see the local LEGAL file.
 */
 #include "core/update_checker.h"
 
-#include "platform/platform_specific.h"
-#include "base/platform/base_platform_info.h"
 #include "base/platform/base_platform_file_utilities.h"
-#include "base/timer.h"
+#include "base/platform/base_platform_info.h"
 #include "base/bytes.h"
+#include "base/timer.h"
 #include "base/unixtime.h"
-#include "storage/localstorage.h"
 #include "core/application.h"
 #include "core/changelogs.h"
 #include "core/click_handler_types.h"
@@ -25,24 +23,26 @@ For license and copyright information see the local LEGAL file.
 #include "core/netgram_build.h"
 #include "data/data_channel.h"
 #include "data/data_session.h"
-#include "mainwindow.h"
-#include "main/main_account.h"
-#include "main/main_session.h"
-#include "main/main_domain.h"
-#include "info/info_memento.h"
 #include "info/info_controller.h"
-#include "window/window_controller.h"
-#include "window/window_session_controller.h"
+#include "info/info_memento.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
+#include "main/main_session.h"
+#include "mainwindow.h"
+#include "platform/platform_specific.h"
 #include "settings/sections/settings_advanced.h"
 #include "settings/settings_intro.h"
+#include "storage/localstorage.h"
 #include "test/test_agent.h"
 #include "ui/layers/box_content.h"
+#include "window/window_controller.h"
+#include "window/window_session_controller.h"
 
 #include <QtCore/QDataStream>
+#include <QtCore/QFileSystemWatcher>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonObject>
-#include <QtCore/QFileSystemWatcher>
 
 #include <ksandbox.h>
 
@@ -104,6 +104,9 @@ std::weak_ptr<Updater> UpdaterInstance;
 
 using Progress = UpdateChecker::Progress;
 using State = UpdateChecker::State;
+using Phase = UpdateChecker::Phase;
+using Origin = UpdateChecker::Origin;
+using Status = UpdateChecker::Status;
 
 #ifdef Q_OS_WIN
 using VersionInt = DWORD;
@@ -1852,9 +1855,10 @@ public:
 	rpl::producer<> failed() const;
 	rpl::producer<> ready() const;
 
-	void start(bool forceWait);
-	// netgram: the "Check for updates" button (see the definition).
-	void checkNow();
+	Status status() const;
+	rpl::producer<Status> statusValue() const;
+	bool checkNow(Origin origin);
+	void start(bool forceWait, Origin origin = Origin::Automatic);
 	void stop();
 	void test();
 
@@ -1868,13 +1872,8 @@ public:
 	~Updater();
 
 private:
-	enum class Action {
-		Waiting,
-		Checking,
-		Loading,
-		Unpacking,
-		Ready,
-	};
+	void clear();
+	void reset(Phase phase);
 	void check();
 	void startImplementation(
 		not_null<Implementation*> which,
@@ -1888,17 +1887,19 @@ private:
 
 	void finalize(QString filepath);
 	void unpackDone(bool ready);
-	void reportChecking();
-	void reportProgress(Progress progress);
-	void reportLatest();
-	void reportFailed();
-	void reportReady();
-	void scheduleNext();
+	void handleChecking();
+	void handleProgress(Progress progress);
+	void notifyStatus();
+	void handleLatest();
+	void handleFailed();
+	void handleReady();
+	void scheduleNext(Phase phase);
 	void proxyChanged();
 
 	bool _testing = false;
-	Action _action = Action::Waiting;
-	bool _manualCheck = false;
+	Phase _phase = Phase::Waiting;
+	Origin _origin = Origin::Automatic;
+	rpl::event_stream<Status> _statusChanges;
 	base::Timer _timer;
 	base::Timer _retryTimer;
 	rpl::event_stream<> _checking;
@@ -1921,6 +1922,21 @@ private:
 Updater::Updater()
 : _timer([=] { check(); })
 , _retryTimer([=] { handleTimeout(); }) {
+	checking() | rpl::on_next([=] {
+		handleChecking();
+	}, _lifetime);
+	progress() | rpl::on_next([=](Progress progress) {
+		handleProgress(progress);
+	}, _lifetime);
+	failed() | rpl::on_next([=] {
+		handleFailed();
+	}, _lifetime);
+	ready() | rpl::on_next([=] {
+		handleReady();
+	}, _lifetime);
+	isLatest() | rpl::on_next([=] {
+		handleLatest();
+	}, _lifetime);
 }
 
 rpl::producer<> Updater::checking() const {
@@ -1948,58 +1964,40 @@ void Updater::check() {
 	start(false);
 }
 
-void Updater::reportReady() {
-	stop();
-	_action = Action::Ready;
+void Updater::handleReady() {
+	reset(Phase::Ready);
 	if (!Quitting()) {
 		cSetLastUpdateCheck(base::unixtime::now());
 		Local::writeSettings();
 	}
-	_ready.fire({});
 }
 
-void Updater::reportFailed() {
-	const auto flatpakWaiting = KSandbox::isFlatpak()
-		&& (_action == Action::Waiting);
-	if (_action != Action::Checking
-		&& _action != Action::Loading
-		&& _action != Action::Unpacking
-		&& !flatpakWaiting) {
-		return;
-	}
-	scheduleNext();
-	_failed.fire({});
+void Updater::handleFailed() {
+	scheduleNext(Phase::Failed);
 }
 
-void Updater::reportLatest() {
-	const auto flatpakWaiting = KSandbox::isFlatpak()
-		&& (_action == Action::Waiting);
-	if (_action != Action::Checking && !flatpakWaiting) {
-		return;
-	}
+void Updater::handleLatest() {
 	if (const auto update = FindUpdateFile(); !update.isEmpty()) {
 		QFile(update).remove();
 	}
-	scheduleNext();
-	_isLatest.fire({});
+	scheduleNext(Phase::Latest);
 }
 
-void Updater::reportChecking() {
-	_action = Action::Checking;
+void Updater::handleChecking() {
+	_phase = Phase::Checking;
 	_retryTimer.callOnce(kUpdateCheckTimeout);
-	_checking.fire({});
+	notifyStatus();
 }
 
-void Updater::reportProgress(Progress progress) {
-	if (_action != Action::Loading) {
-		return;
-	}
+void Updater::handleProgress(Progress progress) {
 	_retryTimer.callOnce(kUpdaterStallTimeout);
-	_progress.fire(std::move(progress));
+	if (_statusChanges.has_consumers()) {
+		_statusChanges.fire({ _phase, _origin, progress });
+	}
 }
 
-void Updater::scheduleNext() {
-	stop();
+void Updater::scheduleNext(Phase phase) {
+	reset(phase);
 	if (!Quitting()) {
 		cSetLastUpdateCheck(base::unixtime::now());
 		Local::writeSettings();
@@ -2010,18 +2008,36 @@ void Updater::scheduleNext() {
 void Updater::proxyChanged() {
 	if (_httpImplementation.failed
 		|| !HttpGoesAroundProxy()
-		|| (_action != Action::Checking && _action != Action::Loading)) {
+		|| (_phase != Phase::Checking && _phase != Phase::Loading)) {
 		return;
 	}
-	stop();
+	const auto origin = _origin;
+	clear();
 	cSetLastUpdateCheck(0);
-	start(false);
+	start(false, origin);
+	if (_phase == Phase::Waiting) {
+		notifyStatus();
+	}
+}
+
+Status Updater::status() const {
+	return { _phase, _origin, { already(), size(), percent() } };
+}
+
+rpl::producer<Status> Updater::statusValue() const {
+	return _statusChanges.events_starting_with(status());
+}
+
+void Updater::notifyStatus() {
+	if (_statusChanges.has_consumers()) {
+		_statusChanges.fire(status());
+	}
 }
 
 auto Updater::state() const -> State {
-	if (_action == Action::Ready) {
+	if (_phase == Phase::Ready) {
 		return State::Ready;
-	} else if (_action == Action::Loading) {
+	} else if (_phase == Phase::Loading) {
 		return State::Download;
 	}
 	return State::None;
@@ -2040,6 +2056,10 @@ bool Updater::percent() const {
 }
 
 void Updater::stop() {
+	reset(Phase::Waiting);
+}
+
+void Updater::clear() {
 	_timer.cancel();
 	_retryTimer.cancel();
 	_httpImplementation = Implementation();
@@ -2048,39 +2068,49 @@ void Updater::stop() {
 		std::move(_flatpakImplementation.checker)
 	};
 	_activeLoader = nullptr;
-	_action = Action::Waiting;
+	_phase = Phase::Waiting;
+	_origin = Origin::Automatic;
 }
 
-// netgram: the "Check for updates" button. start() returned silently when a check was already running, when
-// automatic updates were off and when an update was already loading or loaded: the button then did nothing
-// (tester report 2026-12-17). Here every case gives the settings page an event to show.
-void Updater::checkNow() {
-	if (_action == Action::Ready) {
-		_ready.fire({});
-		return;
-	} else if (_action == Action::Loading || _action == Action::Unpacking) {
-		return; // the page shows the download progress
-	} else if (_action == Action::Checking && _retryTimer.isActive()) {
-		_checking.fire({});
-		return;
-	}
-	cSetLastUpdateCheck(0);
-	_manualCheck = true;
-	start(false);
-	_manualCheck = false;
-	if (_action == Action::Waiting && !KSandbox::isFlatpak()) {
-		LOG(("Update Info: a manual check could not start."));
-		_failed.fire({});
-	}
+void Updater::reset(Phase phase) {
+	clear();
+	_phase = phase;
+	notifyStatus();
 }
 
-void Updater::start(bool forceWait) {
+bool Updater::checkNow(Origin origin) {
+	Expects(origin != Origin::Automatic);
+
+	if (UpdaterDisabled() || (!cAutoUpdate() && origin != Origin::Manual)) {
+		return false;
+	} else if (_phase == Phase::Checking) {
+		if (origin == Origin::Manual && _origin != origin) {
+			_origin = origin;
+			notifyStatus();
+		}
+		return true;
+	} else if (_phase == Phase::Loading
+		|| _phase == Phase::Unpacking
+		|| _phase == Phase::Ready) {
+		return true;
+	} else if (origin == Origin::External && KSandbox::isFlatpak()) {
+		return false;
+	}
+	start(false, origin);
+	return _phase == Phase::Checking;
+}
+
+void Updater::start(bool forceWait, Origin origin) {
 	if (cExeName().isEmpty()) {
 		return;
 	}
 
 	_timer.cancel();
-	if ((!cAutoUpdate() && !_manualCheck) || _action != Action::Waiting) {
+	if ((!cAutoUpdate() && origin != Origin::Manual)
+		|| (_phase != Phase::Waiting
+			&& _phase != Phase::Latest
+			&& _phase != Phase::Failed)
+		|| Test::SuppressUpdateChecks()) {
 		return;
 	}
 
@@ -2096,7 +2126,8 @@ void Updater::start(bool forceWait) {
 		+ constDelay
 		+ int(rand() % randDelay)
 		- base::unixtime::now();
-	auto sendRequest = (updateInSecs <= 0)
+	auto sendRequest = (origin != Origin::Automatic)
+		|| (updateInSecs <= 0)
 		|| (updateInSecs > constDelay + randDelay);
 	if (!sendRequest && !forceWait) {
 		if (!FindUpdateFile().isEmpty()) {
@@ -2117,14 +2148,24 @@ void Updater::start(bool forceWait) {
 		}
 #endif // !Q_OS_WIN && !Q_OS_MACOS
 	} else if (sendRequest) {
-		reportChecking();
-		startImplementation(
-			&_httpImplementation,
-			std::make_unique<HttpChecker>(_testing));
-		// Updates come only from the netgram GitHub releases, never from
-		// the official Telegram update channel.
+		_origin = origin;
+		if (!_proxyLifetime && IsAppLaunched()) {
+			App().proxyChanges(
+			) | rpl::on_next([=](const Application::ProxyChange &) {
+				proxyChanged();
+			}, _proxyLifetime);
+		}
+		// netgram only uses its signed GitHub feed. If the selected
+		// proxy forbids HTTP, fail without switching to another channel.
+		if (HttpGoesAroundProxy()) {
+			startImplementation(&_httpImplementation, nullptr);
+		} else {
+			startImplementation(
+				&_httpImplementation,
+				std::make_unique<HttpChecker>(_testing));
+		}
 		startImplementation(&_mtpImplementation, nullptr);
-
+		_checking.fire({});
 	} else {
 		_timer.callOnce((updateInSecs + 5) * crl::time(1000));
 	}
@@ -2190,7 +2231,7 @@ void Updater::setMtproto(base::weak_ptr<Main::Session> session) {
 }
 
 void Updater::handleTimeout() {
-	if (_action == Action::Checking) {
+	if (_phase == Phase::Checking) {
 		const auto reset = [&](Implementation &which) {
 			if (base::take(which.checker)) {
 				which.failed = true;
@@ -2199,8 +2240,8 @@ void Updater::handleTimeout() {
 		reset(_httpImplementation);
 		reset(_mtpImplementation);
 		tryLoaders();
-	} else if (_action == Action::Loading) {
-		reportFailed();
+	} else if (_phase == Phase::Loading) {
+		_failed.fire({});
 	}
 }
 
@@ -2214,37 +2255,36 @@ bool Updater::tryLoaders() {
 	const auto tryOne = [&](Implementation &which) {
 		_activeLoader = std::move(which.loader);
 		if (const auto loader = _activeLoader.get()) {
-			_action = Action::Loading;
+			_phase = Phase::Loading;
 
 			loader->progress(
-			) | rpl::on_next([=](Progress progress) {
-				reportProgress(std::move(progress));
-			}, loader->lifetime());
+			) | rpl::start_to_stream(_progress, loader->lifetime());
 			loader->ready(
 			) | rpl::on_next([=](QString &&filepath) {
 				finalize(std::move(filepath));
 			}, loader->lifetime());
 			loader->failed(
 			) | rpl::on_next([=] {
-				reportFailed();
+				_failed.fire({});
 			}, loader->lifetime());
 
 			_retryTimer.callOnce(kUpdaterStallTimeout);
 			loader->wipeFolder();
 			loader->start();
+			notifyStatus();
 		} else {
-			reportLatest();
+			_isLatest.fire({});
 		}
 	};
 	if (KSandbox::isFlatpak()) {
 		if (_flatpakImplementation.failed) {
-			reportFailed();
+			_failed.fire({});
 			return false;
 		} else {
 			tryOne(_flatpakImplementation);
 		}
 	} else if (_mtpImplementation.failed && _httpImplementation.failed) {
-		reportFailed();
+		_failed.fire({});
 		return false;
 	} else if (!_mtpImplementation.loader) {
 		tryOne(_httpImplementation);
@@ -2260,12 +2300,13 @@ bool Updater::tryLoaders() {
 }
 
 void Updater::finalize(QString filepath) {
-	if (_action != Action::Loading) {
+	if (_phase != Phase::Loading) {
 		return;
 	}
 	_retryTimer.cancel();
 	_activeLoader = nullptr;
-	_action = Action::Unpacking;
+	_phase = Phase::Unpacking;
+	notifyStatus();
 	crl::async([=] {
 		const auto ready = UnpackUpdate(filepath);
 		crl::on_main([=] {
@@ -2275,16 +2316,19 @@ void Updater::finalize(QString filepath) {
 }
 
 void Updater::unpackDone(bool ready) {
+	if (_phase != Phase::Unpacking) {
+		return;
+	}
 	if (ready) {
-		reportReady();
+		_ready.fire({});
 	} else {
 		ClearAll();
-		reportFailed();
+		_failed.fire({});
 	}
 }
 
 Updater::~Updater() {
-	stop();
+	clear();
 }
 
 UpdateChecker::UpdateChecker()
@@ -2294,6 +2338,20 @@ UpdateChecker::UpdateChecker()
 			_updater->setMtproto(session);
 		}
 	}
+}
+
+UpdateChecker::Status UpdateChecker::status() const {
+	return _updater->status();
+}
+
+rpl::producer<UpdateChecker::Status> UpdateChecker::statusValue() const {
+	return rpl::deferred([updater = _updater] {
+		return updater->statusValue();
+	});
+}
+
+bool UpdateChecker::checkNow(Origin origin) {
+	return _updater->checkNow(origin);
 }
 
 rpl::producer<> UpdateChecker::checking() const {
@@ -2323,10 +2381,6 @@ void UpdateChecker::start(bool forceWait) {
 
 void UpdateChecker::test() {
 	_updater->test();
-}
-
-void UpdateChecker::checkNow() {
-	_updater->checkNow();
 }
 
 void UpdateChecker::setMtproto(base::weak_ptr<Main::Session> session) {
@@ -2686,8 +2740,7 @@ void UpdateApplication() {
 			}
 			window->widget()->showFromTray();
 		}
-		cSetLastUpdateCheck(0);
-		Core::UpdateChecker().start();
+		Core::UpdateChecker().checkNow(Origin::Manual);
 	}
 }
 

@@ -41,6 +41,7 @@ struct NewsFeedPage {
 	int interests = -1;
 	int units = 0;
 	bool advanced = false;
+	bool refresh = false;
 };
 
 [[nodiscard]] bool NewsAvailable(not_null<Main::Session*> session);
@@ -62,18 +63,20 @@ public:
 		NewsFeedType type,
 		const QString &query);
 
-	void requestNext(int limit = kNewsFeedPerPage);
+	void requestNext(int limit = kNewsFeedPerPage, bool refresh = false);
+	void resumeAfterPrepend();
 	void requestAds(Fn<void(Data::SponsoredForNews&&)> done);
 
+	[[nodiscard]] bool newDue() const;
 	[[nodiscard]] bool loading() const;
 	[[nodiscard]] bool adsLoading() const;
 	[[nodiscard]] bool full() const;
 	[[nodiscard]] rpl::producer<NewsFeedPage> pages() const;
 
 private:
-	void requestForYou(int limit);
+	void requestForYou(int limit, bool refresh);
 	void applyPage(const MTPDfeed_feedMessages &data);
-	void applyForYou(const MTPDfeed_forYouFeed &data);
+	void applyForYou(const MTPDfeed_forYouFeed &data, bool refresh);
 
 	const not_null<Main::Session*> _session;
 	const NewsFeedType _type;
@@ -81,10 +84,10 @@ private:
 	MTP::Sender _api;
 	Data::MessagePosition _offset;
 	base::flat_set<FullMsgId> _delivered;
+	int64 _requestedAt = 0;
 	mtpRequestId _requestId = 0;
 	mtpRequestId _adsRequestId = 0;
 	bool _full = false;
-	bool _adsFinished = false;
 	rpl::event_stream<NewsFeedPage> _pages;
 
 };
@@ -123,6 +126,9 @@ private:
 
 	[[nodiscard]] static Unread CurrentUnread(not_null<History*> history);
 
+	[[nodiscard]] bool maySend(
+		Data::MessagePosition till,
+		const base::flat_set<PeerId> &channels) const;
 	void applyMark(Data::MessagePosition mark);
 	void send();
 	void sendDone(const MTPUpdates &result);
@@ -146,6 +152,7 @@ private:
 	crl::time _retryDelay = 0;
 	rpl::event_stream<Data::MessagePosition> _readTillChanges;
 	rpl::event_stream<HistoryItemsList> _existingPostsLoaded;
+	rpl::lifetime _privacyLifetime;
 
 };
 

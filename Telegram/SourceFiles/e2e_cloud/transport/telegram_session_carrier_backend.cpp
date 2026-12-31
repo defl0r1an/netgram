@@ -407,6 +407,7 @@ struct TelegramSessionCarrierBackend::State final : base::has_weak_ptr {
 			MTPInputReplyTo(),
 			media,
 			MTP_string(QString()),
+			MTPVector<MTPTranscriptionTimestamp>(),
 			MTP_long(randomId),
 			MTPReplyMarkup(),
 			MTPVector<MTPMessageEntity>(),

@@ -404,14 +404,15 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 	}, slider->lifetime());
 
 	const auto rebuild = [=] {
-		const auto &list = session->data().chatsFilters().tabs();
-		if ((list.size() <= 1 && !slider->width()) || state->ignoreRefresh) {
+		const auto filters = &session->data().chatsFilters();
+		if ((!filters->has() && !slider->width()) || state->ignoreRefresh) {
 			return;
 		}
 		const auto reorderAll = session->user()->isPremium();
 		if (!reorderAll) {
-			session->data().chatsFilters().moveAllToFront();
+			filters->moveAllToFront();
 		}
+		const auto list = filters->tabs();
 		const auto context = Core::TextContext({ .session = session });
 		const auto paused = [=] {
 			return On(PowerSaving::kEmojiChat)
@@ -486,7 +487,7 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 			: premiumFrom);
 		if (state->reorder) {
 			state->reorder->clearPinnedIntervals();
-			if (!reorderAll) {
+			if (!reorderAll && list.size() && !list[0].id()) {
 				state->reorder->addPinnedInterval(0, 1);
 			}
 			state->reorder->addPinnedInterval(
@@ -517,7 +518,7 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 				trackActiveFilterAndUnreadAndReorder
 					? session->data().chatsFilters().tabIdFor(
 						controller->activeChatsFilterCurrent())
-					: list[0].id());
+					: (list.size() ? list[0].id() : FilterId()));
 			for (auto i = 0; i < list.size(); i++) {
 				const auto &filter = list[i];
 				if (filter.id() == lookingId) {
@@ -592,7 +593,7 @@ not_null<Ui::RpWidget*> AddChatFiltersTabsStrip(
 					[=](int i) { slider->setActiveSection(i); });
 			}
 		}, state->rebuildLifetime);
-		wrap->toggle((list.size() > 1), anim::type::instant);
+		wrap->toggle(filters->has(), anim::type::instant);
 
 		if (state->reorder) {
 			state->reorder->start();

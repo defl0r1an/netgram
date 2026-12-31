@@ -1,5 +1,10 @@
 // This scenario is copied into test/test_scenario.cpp only in the CI preflight.
 #include "test/test_runner.h"
+#include "api/api_feed_events.h"
+#include "ayu/ayu_settings.h"
+#include "core/core_settings.h"
+#include "data/data_chat_filters.h"
+#include "window/notifications_manager_default.h"
 #include "test/test_log.h"
 #include "test/test_widgets.h"
 #include "ayu/utils/telegram_helpers.h"
@@ -23,6 +28,8 @@
 #include <QtCore/QJsonArray>
 #include <QtCore/QCryptographicHash>
 #include "core/application.h"
+#include "core/cli/cli_parser.h"
+#include "core/cli/cli_restart.h"
 #include "data/data_channel.h"
 #include "data/data_forum.h"
 #include "data/data_forum_topic.h"
@@ -118,6 +125,46 @@ void SetupScenario(not_null<Runner*> runner) {
 		.run = [=] {
 			Expects(phase == u"hide"_q || phase == u"restore-and-install"_q);
 			CreateFixtureSession();
+		},
+	});
+	runner->add({
+		.name = u"netgram CLI"_q,
+		.run = [] {
+			const auto parsed = Core::Cli::ParseArguments({
+				u"-ghost"_q, u"--no-log-file"_q, u"-testagent"_q,
+				u"-workdir"_q, u"private_directory"_q,
+				u"-key"_q, u"private_name"_q,
+				u"--"_q, u"private_target"_q,
+			});
+			const auto launch = std::get_if<Core::Cli::Launch>(&parsed);
+			Check(launch && launch->options.ghost && launch->options.noLogFile
+				&& launch->options.testAgent && launch->options.debug,
+				u"CLI: legacy ghost and test agent with new flags"_q);
+			if (!launch) {
+				return;
+			}
+			const auto summary = Core::Cli::LogSummary(*launch);
+			Check(!summary.contains(u"private_"_q)
+				&& !summary.contains(u"ghost"_q)
+				&& summary.contains(u"open(1)"_q),
+				u"CLI: private arguments omitted"_q);
+			for (const auto target : {
+					Core::Cli::RestartTarget::Application,
+					Core::Cli::RestartTarget::WindowsUpdater,
+					Core::Cli::RestartTarget::MacUpdater }) {
+				const auto args = Core::Cli::RestartArguments(
+					launch->options,
+					Core::Cli::Restart{ .target = target });
+				Check(args.contains(u"-ghost"_q)
+					&& args.contains(u"--no-log-file"_q)
+					&& !args.contains(u"-testagent"_q),
+					u"CLI: restart keeps privacy and drops test mode"_q);
+			}
+			const auto invalid = Core::Cli::ParseArguments({
+				u"--ghost"_q, u"--proxy"_q, u"status"_q,
+			});
+			Check(std::holds_alternative<Core::Cli::ParseError>(invalid),
+				u"CLI: reject mixed startup and proxy actions"_q);
 		},
 	});
 	runner->add({
@@ -326,6 +373,88 @@ void SetupScenario(not_null<Runner*> runner) {
 			const auto channel = session.data().channel(ChannelId(191048));
 			channel->setFlags(ChannelDataFlag::Forum | ChannelDataFlag::Left);
 			const auto forum = channel->forum();
+			{
+				using namespace Netgram::Privacy;
+				using Api::FeedAction;
+				auto &settings = session.settings();
+				const auto previous = settings.chatRules(channel->id);
+				const auto source = session.data().channel(ChannelId(191049));
+				const auto prevSource = settings.chatRules(source->id);
+				settings.setChatRules(source->id, { Rule::Allow });
+				settings.setChatRules(channel->id, { Rule::Block });
+				auto changes = 0;
+				auto lifetime = rpl::lifetime();
+				ReadPolicyChanges(&session) | rpl::on_next([&] {
+					++changes;
+				}, lifetime);
+				const auto event = [&](FeedAction action) {
+					return Api::CanSendFeedEvent({ .peer = channel, .action = action });
+				};
+				const auto forward = [&] {
+					return Api::CanSendFeedEvent({
+						.peer = source,
+						.action = FeedAction::OpenChannel,
+						.contextPeer = channel->id,
+					});
+				};
+				Check(!SendRead(&session, PeerId())
+					&& !SendRead(&session, channel->id)
+					&& !event(FeedAction::OpenPost)
+					&& !event(FeedAction::ListView)
+					&& !forward(),
+					u"privacy: blocked views, visits and forwarded posts"_q);
+				Check(event(FeedAction::LikePost) && event(FeedAction::HidePost),
+					u"privacy: explicit feed ratings remain available"_q);
+				settings.setChatRules(channel->id, { Rule::Block, Rule::Allow });
+				Check(!changes, u"privacy: typing changes leave read policy intact"_q);
+				settings.setChatRules(channel->id, { Rule::Allow });
+				Check(changes == 1 && SendRead(&session, channel->id)
+					&& event(FeedAction::OpenPost) && forward(),
+					u"privacy: allowed views resume after a rule change"_q);
+				settings.setChatRules(source->id, { Rule::Block });
+				Check(changes == 2 && !forward(),
+					u"privacy: forwarded posts respect the source rule"_q);
+				settings.setChatRules(source->id, prevSource);
+				settings.setChatRules(channel->id, previous);
+			}
+			{
+				auto &folders = session.data().chatsFilters();
+				auto &prefs = AyuSettings::getInstance();
+				const auto old = prefs.hideAllChatsFolder();
+				prefs.setHideAllChatsFolder(true);
+				folders.set(Data::ChatFilter().withId(42));
+				Check(folders.has() && folders.tabsCount() == 1
+					&& folders.defaultId() == 42, u"folders: single custom tab"_q);
+				const auto pending = folders.removeTemporarily(42);
+				Check(!folders.has(), u"folders: pending removal"_q);
+				folders.finishRemoval(pending, 0);
+				Check(folders.has() && folders.defaultId() == 42,
+					u"folders: undo removal"_q);
+				folders.remove(42);
+				prefs.setHideAllChatsFolder(old);
+			}
+			{
+				using Window::Notifications::Default::internal::NotificationMosaic;
+				auto frame = QImage(QSize(200, 80), QImage::Format_ARGB32_Premultiplied);
+				frame.setDevicePixelRatio(2.);
+				frame.fill(Qt::white);
+				const auto pixels = NotificationMosaic(frame);
+				Check(pixels.size() == QSize(10, 4)
+					&& pixels.devicePixelRatio() == 1.
+					&& pixels.pixelColor(0, 0) == QColor(Qt::white)
+					&& frame.size() == QSize(200, 80)
+					&& frame.devicePixelRatio() == 2.
+					&& NotificationMosaic(QImage()).isNull(),
+					u"notifications: mosaic scale and original frame"_q);
+				auto settings = Core::Settings();
+				Check(!settings.notificationPixels(), u"notifications: opt-in"_q);
+				settings.setNotificationPixels(true);
+				settings.setPlainMode(true);
+				auto restored = Core::Settings();
+				restored.addFromSerialized(settings.serialize(), AppVersion);
+				Check(restored.notificationPixels() && restored.plainMode(),
+					u"notifications: saved preference alongside Plain"_q);
+			}
 			{
 				using namespace Netgram::Privacy;
 				auto valid = true;

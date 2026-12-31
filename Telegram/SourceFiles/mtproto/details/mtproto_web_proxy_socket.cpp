@@ -23,7 +23,9 @@ WebProxySocket::WebProxySocket(
 , _streamId(WebProxy::Transport::NextStreamId())
 , _streamClass(ClassFor(use))
 , _probe(std::make_shared<WebProxy::StreamProbe>())
-, _transport(WebProxy::Transport::Instance()) {
+, _transport((use == ProxyConnectionUse::ProxyCheck)
+	? WebProxy::Transport::ForCheck(proxy, _checkLifetime)
+	: WebProxy::Transport::Instance()) {
 	Expects(proxy.type == ProxyData::Type::Web);
 }
 

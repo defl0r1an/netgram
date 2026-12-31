@@ -691,7 +691,8 @@ void Instance::Private::applyDomainIps(
 		const QString &host,
 		const QStringList &ips,
 		crl::time expireAt) {
-	if (_runtime->proxy().applyDomainIps
+	if (!ips.isEmpty()
+		&& _runtime->proxy().applyDomainIps
 		&& _runtime->proxy().applyDomainIps(host, ips, expireAt)) {
 		for (const auto &[shiftedDcId, session] : _sessions) {
 			session->refreshOptions();

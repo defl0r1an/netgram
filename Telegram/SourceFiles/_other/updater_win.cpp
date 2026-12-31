@@ -5,9 +5,9 @@ the official desktop application for the Telegram messaging service.
 For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
-#include "updater.h"
-
 #include "base/platform/win/base_windows_safe_library.h"
+#include "platform/win/command_line_win.h"
+#include "updater.h"
 
 #include <exdisp.h>
 #include <servprov.h>
@@ -414,7 +414,7 @@ bool update() {
 			} while (copyTries < 100);
 			if (!copyResult) {
 				const auto error = FormatUpdateError(
-					L"Failed to update Telegram :(\nCould not copy:\n"
+					L"Failed to update netgram :(\nCould not copy:\n"
 						+ fname + L"\nTo:\n" + tofname,
 					errorCode);
 				writeLog(error);
@@ -678,13 +678,13 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE prevInstance, LPWSTR cmdPara
 
 	bool needupdate = false, autostart = false, debug = false, writeprotected = false, startintray = false;
 	bool justupdate = false, updated = false;
+	bool ghost = false, noLogFile = false;
 	const auto args = CommandLineToArgvW(GetCommandLine(), &argsCount);
 	const auto argsGuard = std::unique_ptr<void, decltype(&LocalFree)>(
 		args,
 		&LocalFree);
 	if (args) {
-		for (int i = 1; i < argsCount; ++i) {
-			writeLog(std::wstring(L"Argument: ") + args[i]);
+		for (auto i = 1; i < argsCount; ++i) {
 			if (equal(args[i], L"-update")) {
 				needupdate = true;
 			} else if (equal(args[i], L"-finishprocess")) {
@@ -697,8 +697,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE prevInstance, LPWSTR cmdPara
 						processCreated)) {
 					processArgumentsValid = false;
 				} else {
-					writeLog(std::wstring(L"Argument: ") + args[++i]);
-					writeLog(std::wstring(L"Argument: ") + args[++i]);
+					i += 2;
 				}
 			} else if (equal(args[i], L"-autostart")) {
 				autostart = true;
@@ -707,10 +706,13 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE prevInstance, LPWSTR cmdPara
 			} else if (equal(args[i], L"-debug")) {
 				debug = _debug = true;
 				openLog();
+			} else if (equal(args[i], L"-ghost")) {
+				ghost = true;
+			} else if (equal(args[i], L"--no-log-file")) {
+				noLogFile = true;
 			} else if (equal(args[i], L"-startintray")) {
 				startintray = true;
 			} else if (equal(args[i], L"-writeprotected") && ++i < argsCount) {
-				writeLog(std::wstring(L"Argument: ") + args[i]);
 				writeprotected = true;
 				updateTo = args[i];
 				for (int j = 0, l = updateTo.size(); j < l; ++j) {
@@ -719,13 +721,10 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE prevInstance, LPWSTR cmdPara
 					}
 				}
 			} else if (equal(args[i], L"-workdir") && ++i < argsCount) {
-				writeLog(std::wstring(L"Argument: ") + args[i]);
 				customWorkingDir = args[i];
 			} else if (equal(args[i], L"-key") && ++i < argsCount) {
-				writeLog(std::wstring(L"Argument: ") + args[i]);
 				customKeyFile = args[i];
 			} else if (equal(args[i], L"-exename") && ++i < argsCount) {
-				writeLog(std::wstring(L"Argument: ") + args[i]);
 				exeName = args[i];
 				for (int j = 0, l = exeName.size(); j < l; ++j) {
 					if (exeName[j] == L'/' || exeName[j] == L'\\') {
@@ -763,7 +762,7 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE prevInstance, LPWSTR cmdPara
 						processCreated);
 					if (error != ERROR_SUCCESS) {
 						writeLog(FormatUpdateError(
-							L"Could not finish closing Telegram; continuing with copy retries.",
+							L"Could not finish closing netgram; continuing with copy retries.",
 							error));
 					}
 				}
@@ -791,14 +790,16 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE prevInstance, LPWSTR cmdPara
 	wstring targs;
 	if (autostart) targs += L" -autostart";
 	if (debug) targs += L" -debug";
+	if (ghost) targs += L" -ghost";
+	if (noLogFile) targs += L" --no-log-file";
 	if (startintray) targs += L" -startintray";
 	if (!customWorkingDir.empty()) {
-		targs += L" -workdir \"" + customWorkingDir + L"\"";
+		targs += L" -workdir " + Platform::QuotedArgument(customWorkingDir);
 	}
 	if (!customKeyFile.empty()) {
-		targs += L" -key \"" + customKeyFile + L"\"";
+		targs += (customKeyFile.front() == L'-') ? L" -key=" : L" -key ";
+		targs += Platform::QuotedArgument(customKeyFile);
 	}
-	writeLog(L"Result arguments: " + targs);
 
 	bool executed = justupdate;
 	if (justupdate) {

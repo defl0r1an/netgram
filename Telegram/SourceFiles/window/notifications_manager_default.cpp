@@ -44,6 +44,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_layers.h"
 #include "styles/style_window.h"
 
+#include <QtCore/QtMath>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
 
@@ -528,6 +529,21 @@ Manager::~Manager() {
 
 namespace internal {
 
+QImage NotificationMosaic(const QImage &frame) {
+	if (frame.isNull()) {
+		return {};
+	}
+	constexpr auto kBlockSize = 10;
+	const auto size = frame.deviceIndependentSize();
+	auto result = frame.scaled(
+		qCeil(size.width() / kBlockSize),
+		qCeil(size.height() / kBlockSize),
+		Qt::IgnoreAspectRatio,
+		Qt::SmoothTransformation);
+	result.setDevicePixelRatio(1.);
+	return result;
+}
+
 Widget::Widget(
 	not_null<Manager*> manager,
 	QPoint startPosition,
@@ -842,12 +858,40 @@ void Notification::updateGeometry(int x, int y, int width, int height) {
 	Widget::updateGeometry(x, y, width, height);
 }
 
+bool Notification::concealPreview() const {
+	return (!_mouseOver || !_history)
+		&& Core::App().settings().notificationPixels();
+}
+
 void Notification::paintEvent(QPaintEvent *e) {
-	repaintText();
+	const auto concealed = concealPreview();
+	if (!concealed) {
+		repaintText();
+	}
 
 	auto p = QPainter(this);
 	p.setClipRect(e->rect());
-	p.drawImage(0, 0, _cache);
+	if (concealed) {
+		// Downsample the already redacted frame, including the avatar and
+		// the title. Never paint the unmasked image underneath the mosaic.
+		if (_mosaic.isNull()) {
+			_mosaic = NotificationMosaic(_cache);
+		}
+		const auto frame = QRect(
+			QPoint(),
+			_cache.deviceIndependentSize().toSize());
+		const auto border = st::notifyBorderWidth;
+		p.fillRect(frame, st::notifyBorder);
+		p.save();
+		p.setClipRect(
+			frame.adjusted(border, border, -border, -border),
+			Qt::IntersectClip);
+		p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+		p.drawImage(frame, _mosaic);
+		p.restore();
+	} else {
+		p.drawImage(0, 0, _cache);
+	}
 
 	auto buttonsTop = st::notifyTextTop + st::semiboldFont->height;
 	if (a_actionsOpacity.animating()) {
@@ -880,25 +924,30 @@ void Notification::customEmojiCallback() {
 		return;
 	}
 	_textsRepaintScheduled = true;
-	crl::on_main(this, [=] { repaintText(); });
+	if (!concealPreview()) {
+		crl::on_main(this, [=] { repaintText(); });
+	}
 }
 
 void Notification::repaintText() {
-	if (!_textsRepaintScheduled) {
+	if (!_textsRepaintScheduled || concealPreview()) {
 		return;
 	}
 	_textsRepaintScheduled = false;
 	if (_cache.isNull()) {
 		return;
 	}
+	_mosaic = QImage();
 	auto p = QPainter(&_cache);
 	const auto adjusted = Ui::Text::AdjustCustomEmojiSize(st::emojiSize);
 	const auto skip = (adjusted - st::emojiSize + 1) / 2;
 	const auto margin = QMargins{ skip, skip, skip, skip };
 	p.fillRect(_titleRect.marginsAdded(margin), st::notificationBg);
-	p.fillRect(_textRect.marginsAdded(margin), st::notificationBg);
 	paintTitle(p);
-	paintText(p);
+	if (!_textCache.isEmpty()) {
+		p.fillRect(_textRect.marginsAdded(margin), st::notificationBg);
+		paintText(p);
+	}
 	update();
 }
 
@@ -1053,6 +1102,10 @@ void Notification::updateNotifyDisplay() {
 				_textCache = Ui::Text::String();
 			}
 		} else {
+			// A deferred emoji repaint must not restore a previous preview
+			// after the application locks or the user hides message text.
+			_textCache = Ui::Text::String();
+			_textRect = QRect();
 			p.setFont(st::dialogsTextFont);
 			p.setPen(st::dialogsTextFgService);
 			p.drawText(
@@ -1074,9 +1127,11 @@ void Notification::updateNotifyDisplay() {
 			: reminder
 			? tr::lng_notification_reminder(tr::now, tr::marked)
 			: topicWithChat();
-		const auto fullTitle = manager()->addTargetAccountName(
-			std::move(title),
-			&_history->session());
+		const auto fullTitle = options.hideNameAndPhoto
+			? std::move(title)
+			: manager()->addTargetAccountName(
+				std::move(title),
+				&_history->session());
 		const auto context = Core::TextContext({
 			.session = &_history->session(),
 			.repaint = [=] { customEmojiCallback(); },
@@ -1090,6 +1145,7 @@ void Notification::updateNotifyDisplay() {
 		paintTitle(p);
 	}
 
+	_mosaic = QImage();
 	_cache = std::move(img);
 	if (!canReply()) {
 		toggleActionButtons(false);
@@ -1107,6 +1163,7 @@ void Notification::updatePeerPhoto() {
 	}
 	_userpicLoaded = true;
 
+	_mosaic = QImage();
 	auto p = QPainter(&_cache);
 	p.fillRect(
 		style::rtlrect(
@@ -1292,6 +1349,10 @@ void Notification::enterEventHook(QEnterEvent *e) {
 	if (!_history) {
 		return;
 	}
+	_mouseOver = true;
+	if (Core::App().settings().notificationPixels()) {
+		update();
+	}
 	manager()->stopAllHiding();
 	if (!_replyArea && canReply()) {
 		toggleActionButtons(true);
@@ -1299,6 +1360,10 @@ void Notification::enterEventHook(QEnterEvent *e) {
 }
 
 void Notification::leaveEventHook(QEvent *e) {
+	_mouseOver = false;
+	if (Core::App().settings().notificationPixels()) {
+		update();
+	}
 	if (!_history) {
 		return;
 	}

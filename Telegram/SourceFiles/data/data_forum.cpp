@@ -26,7 +26,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item.h"
 #include "history/history_unread_things.h"
 #include "lang/lang_keys.h"
-#include "core/application.h"
 #include "settings.h"
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/fields/input_field.h"
@@ -477,6 +476,11 @@ void Forum::updateUnreadCounts(
 		const auto count = (i != end(counts)) ? i->second : 0;
 		replies->setInboxReadTill(readTillId, count);
 	}
+}
+
+void Forum::topicVisibilityChanged() {
+	reorderLastTopics();
+	_chatsListChanges.fire({});
 }
 
 void Forum::listMessageChanged(HistoryItem *from, HistoryItem *to) {

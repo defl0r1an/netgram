@@ -136,11 +136,18 @@ public:
 			? Netgram::Privacy::ChatRules()
 			: i->second;
 	}
+	[[nodiscard]] rpl::producer<> chatReadRulesChanges() const {
+		return _chatReadRulesChanges.events();
+	}
 	void setChatRules(PeerId peerId, Netgram::Privacy::ChatRules rules) {
+		const auto readChanged = (chatRules(peerId).read != rules.read);
 		if (rules.pack()) {
 			_chatRules[peerId] = rules;
 		} else {
 			_chatRules.remove(peerId);
+		}
+		if (readChanged) {
+			_chatReadRulesChanges.fire({});
 		}
 	}
 
@@ -250,6 +257,7 @@ private:
 	rpl::variable<bool> _archiveInMainMenu = false;
 	base::flat_map<ThreadId, MsgId> _hiddenPinnedMessages;
 	base::flat_map<PeerId, Netgram::Privacy::ChatRules> _chatRules;
+	rpl::event_stream<> _chatReadRulesChanges;
 	base::flat_map<PeerId, qint32> _subsectionTabsModes;
 	base::flat_map<Data::DefaultNotify, ushort> _ringtoneDefaultVolumes;
 	base::flat_map<ThreadId, ushort> _ringtoneVolumes;

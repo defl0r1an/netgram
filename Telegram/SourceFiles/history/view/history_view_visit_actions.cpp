@@ -74,6 +74,7 @@ using TrackState = ::Media::Player::TrackState;
 		.action = action,
 		.kind = kind,
 		.tag = tag,
+		.contextPeer = item->history()->peer->id,
 	};
 }
 
@@ -101,6 +102,7 @@ using TrackState = ::Media::Player::TrackState;
 		.msgId = item->originalId(),
 		.action = Api::FeedAction::OpenChannel,
 		.tag = { .surface = tag.surface },
+		.contextPeer = place->id,
 	};
 }
 

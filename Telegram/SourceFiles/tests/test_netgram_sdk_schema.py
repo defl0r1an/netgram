@@ -91,6 +91,18 @@ class SdkSchemaTests(unittest.TestCase):
         self.assertIs(vector.objects[0], False)
         self.assertIs(vector.objects[1], True)
 
+    def test_layer_239_providers_and_collectible_username(self):
+        providers = rpc.TL_agent_getProviders(hash=123)
+        self.assertEqual(tl.serialize(providers), words(0xCE0E7413, 123, 0))
+        result = tl.deserialize(words(0x43F756AD), tl.result_type(providers))
+        self.assertIsInstance(result, rpc.TL_agent_providersNotModified)
+        req = rpc.TL_fragment_assignUsername(peer=rpc.TL_inputPeerSelf(), username="example")
+        packet = words(0x62C97DE4, 1, 0x7DA07EC9) + b"\x07example"
+        self.assertEqual(tl.serialize(req), packet)
+        self.assertEqual(tl.deserialize(packet).username, "example")
+        result = tl.deserialize(words(0x5097FA34), tl.result_type(req))
+        self.assertIsInstance(result, rpc.TL_fragment_assignUsernameResultAssigned)
+
     def test_invalid_constructors_and_truncation_are_rejected(self):
         for data, result in ((words(0x01020304), "Bool"), (words(0x01020304), "messages.Dialogs"),
                              (words(VECTOR, 1, 0x01020304), "Vector<Bool>"),

@@ -22,7 +22,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "dialogs/dialogs_main_list.h"
 #include "history/history.h"
-#include "history/history.h"
 #include "history/history_unread_things.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
@@ -39,6 +38,21 @@ namespace {
 constexpr auto kRefreshSuggestedTimeout = 7200 * crl::time(1000);
 constexpr auto kLoadExceptionsAfter = 100;
 constexpr auto kLoadExceptionsPerRequest = 100;
+
+// Keep a fallback when the last visible folder is pending removal.
+bool SyncAllChatsFolder(std::vector<ChatFilter> &list, bool &tabsDirty) {
+	const auto hide = AyuSettings::getInstance().hideAllChatsFolder();
+	const auto i = ranges::find(list, FilterId(), &ChatFilter::id);
+	if (i == end(list) && (list.empty() || !hide)) {
+		list.insert(begin(list), ChatFilter());
+	} else if (i != end(list) && hide && list.size() > 1) {
+		list.erase(i);
+	} else {
+		return false;
+	}
+	tabsDirty = true;
+	return true;
+}
 
 [[nodiscard]] crl::time RequestUpdatesEach(not_null<Session*> owner) {
 	const auto appConfig = &owner->session().appConfig();
@@ -229,6 +243,7 @@ ChatFilter ChatFilter::withoutAlways(not_null<History*> history) const {
 	auto result = *this;
 	if (CanRemoveFromChatFilter(result, history)) {
 		result._always.remove(history);
+		std::erase(result._pinned, history);
 	}
 	return result;
 }
@@ -415,27 +430,10 @@ ChatFilters::ChatFilters(not_null<Session*> owner)
 			_local.get());
 	});
 
-	AyuSettings::getInstance().hideAllChatsFolderChanges()
-	| rpl::on_next([=](bool hide) {
-		if (!_loaded) {
-			return;
-		}
-		if (hide) {
-			if (_list.size() <= 1) {
-				return;
-			}
-			const auto it = ranges::find(_list, FilterId(0), &ChatFilter::id);
-			if (it != end(_list)) {
-				_list.erase(it);
-				_tabsDirty = true;
-				_listChanged.fire({});
-			}
-		} else {
-			if (!ranges::contains(_list, FilterId(0), &ChatFilter::id)) {
-				_list.insert(begin(_list), ChatFilter());
-				_tabsDirty = true;
-				_listChanged.fire({});
-			}
+	AyuSettings::getInstance().hideAllChatsFolderChanges(
+	) | rpl::on_next([=](bool) {
+		if (_loaded && SyncAllChatsFolder(_list, _tabsDirty)) {
+			_listChanged.fire({});
 		}
 	}, _lifetime);
 }
@@ -541,9 +539,17 @@ void ChatFilters::received(const QVector<MTPDialogFilter> &list) {
 
 	auto position = 0;
 	auto changed = false;
+	auto removed = base::take(_removed);
 	for (const auto &filter : list) {
 		auto parsed = ChatFilter::FromTL(filter, _owner);
-		if (settings.hideAllChatsFolder() && parsed.id() == 0 && list.size() > 1) {
+		if (settings.hideAllChatsFolder()
+			&& !parsed.id()
+			&& (list.size() > 1 || serverCount() < int(_list.size()))) {
+			continue;
+		}
+		auto pending = removed.take(parsed.id());
+		if (pending && **pending == parsed) {
+			_removed.emplace(parsed.id(), std::move(*pending));
 			continue;
 		}
 		const auto b = begin(_list) + position;
@@ -564,14 +570,13 @@ void ChatFilters::received(const QVector<MTPDialogFilter> &list) {
 		}
 		++position;
 	}
+	removed.clear();
 	while (position < serverCount()) {
 		applyRemove(position);
 		changed = true;
 	}
-	if (!settings.hideAllChatsFolder() && !ranges::contains(begin(_list), end(_list), 0, &ChatFilter::id)) {
-		_list.insert(begin(_list), ChatFilter());
-	}
-	if (changed || !_loaded || _reloading) {
+	const auto toggled = SyncAllChatsFolder(_list, _tabsDirty);
+	if (changed || toggled || !_loaded || _reloading) {
 		_loaded = true;
 		_reloading = false;
 		_listChanged.fire({});
@@ -717,9 +722,19 @@ void ChatFilters::set(ChatFilter filter) {
 	if (!filter.id()) {
 		return;
 	}
+	if (const auto i = _removed.find(filter.id()); i != end(_removed)) {
+		if (*i->second == filter) {
+			return;
+		}
+		_removed.erase(i);
+	}
 	const auto i = ranges::find(_list, filter.id(), &ChatFilter::id);
 	if (i == end(_list)) {
-		applyInsert(std::move(filter), _list.size());
+		const auto position = IsLocalFilterId(filter.id())
+			? int(_list.size())
+			: serverCount();
+		applyInsert(std::move(filter), position);
+		SyncAllChatsFolder(_list, _tabsDirty);
 		_listChanged.fire({});
 	} else if (applyChange(*i, std::move(filter))) {
 		_listChanged.fire({});
@@ -738,18 +753,49 @@ void ChatFilters::applyInsert(ChatFilter filter, int position) {
 }
 
 void ChatFilters::remove(FilterId id) {
+	_removed.remove(id);
 	const auto i = ranges::find(_list, id, &ChatFilter::id);
 	if (i == end(_list)) {
 		return;
 	}
 	applyRemove(i - begin(_list));
+	SyncAllChatsFolder(_list, _tabsDirty);
 	_listChanged.fire({});
+}
+
+std::weak_ptr<const ChatFilter> ChatFilters::removeTemporarily(FilterId id) {
+	const auto i = ranges::find(_list, id, &ChatFilter::id);
+	if (!id || i == end(_list)) {
+		return {};
+	}
+	const auto removed = std::make_shared<ChatFilter>(*i);
+	_removed.emplace(id, removed);
+	applyRemove(i - begin(_list));
+	SyncAllChatsFolder(_list, _tabsDirty);
+	_listChanged.fire({});
+	return removed;
+}
+
+void ChatFilters::finishRemoval(
+		const std::weak_ptr<const ChatFilter> &removed,
+		std::optional<int> restoreAt) {
+	if (const auto filter = removed.lock()) {
+		_removed.remove(filter->id());
+		if (restoreAt) {
+			applyInsert(*filter, std::min(*restoreAt, serverCount()));
+			SyncAllChatsFolder(_list, _tabsDirty);
+			_listChanged.fire({});
+		}
+	}
 }
 
 void ChatFilters::moveAllToFront() {
 	_tabsDirty = true;
 	const auto i = ranges::find(_list, FilterId(), &ChatFilter::id);
-	if (!_list.empty() && i == begin(_list)) {
+	if (!_list.empty()
+		&& (i == begin(_list)
+			|| (i == end(_list)
+				&& AyuSettings::getInstance().hideAllChatsFolder()))) {
 		return;
 	} else if (i != end(_list)) {
 		_list.erase(i);
@@ -821,15 +867,15 @@ bool ChatFilters::applyChange(ChatFilter &filter, ChatFilter &&updated) {
 			}
 		};
 		const auto feedList = [&](not_null<const Dialogs::MainList*> list) {
-			for (const auto &entry : *list->indexed()) {
-				if (const auto history = entry->history()) {
-					const auto wasTags = tagsExistence(entry);
+			list->indexed()->all().forEachRow([&](auto row) {
+				if (const auto history = row->history()) {
+					const auto wasTags = tagsExistence(row);
 					feedHistory(history);
-					if (wasTags != tagsExistence(entry)) {
-						entryToRefreshHeight = entry->entry();
+					if (wasTags != tagsExistence(row)) {
+						entryToRefreshHeight = row->entry();
 					}
 				}
-			}
+			});
 		};
 		feedList(_owner->chatsList());
 		if (const auto folder = _owner->folderLoaded(Data::Folder::kId)) {
@@ -1125,6 +1171,7 @@ void ChatFilters::refreshLocal() {
 		applyRemove(position);
 		changed = true;
 	}
+	SyncAllChatsFolder(_list, _tabsDirty);
 	// A color change alone is not a change of the filter, but chat tags
 	// have to be repainted.
 	_listChanged.fire({});
@@ -1162,7 +1209,8 @@ bool ChatFilters::loaded() const {
 }
 
 bool ChatFilters::has() const {
-	return _list.size() > 1;
+	return (_list.size() > 1)
+		|| (!_list.empty() && _list.front().id());
 }
 
 rpl::producer<> ChatFilters::changed() const {

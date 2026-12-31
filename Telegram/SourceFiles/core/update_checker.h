@@ -29,7 +29,31 @@ public:
 	};
 	using Progress = MTP::AbstractDedicatedLoader::Progress;
 
+	enum class Origin {
+		Automatic,
+		Manual,
+		External,
+	};
+	enum class Phase {
+		Waiting,
+		Checking,
+		Loading,
+		Unpacking,
+		Ready,
+		Latest,
+		Failed,
+	};
+	struct Status {
+		Phase phase = Phase::Waiting;
+		Origin origin = Origin::Automatic;
+		Progress progress;
+	};
+
 	UpdateChecker();
+
+	[[nodiscard]] Status status() const;
+	[[nodiscard]] rpl::producer<Status> statusValue() const;
+	bool checkNow(Origin origin);
 
 	rpl::producer<> checking() const;
 	rpl::producer<> isLatest() const;
@@ -40,9 +64,6 @@ public:
 	void start(bool forceWait = false);
 	void stop();
 	void test();
-	// netgram: the "Check for updates" button: always ends with an event
-	// (checking / isLatest / failed / progress / ready).
-	void checkNow();
 
 	void setMtproto(base::weak_ptr<Main::Session> session);
 

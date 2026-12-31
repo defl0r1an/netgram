@@ -23,6 +23,23 @@ bool SendRead(not_null<PeerData*> peer, bool passthrough) {
 	return Resolve(Get(peer).read, passthrough || ghost.sendReadMessages());
 }
 
+bool SendRead(not_null<Main::Session*> session, PeerId peerId) {
+	// The API outbox can be restored before the peer cache is constructed.
+	return peerId && Resolve(
+		session->settings().chatRules(peerId).read,
+		AyuSettings::ghost(session).sendReadMessages());
+}
+
+rpl::producer<> ReadPolicyChanges(not_null<Main::Session*> session) {
+	auto account = AyuSettings::getInstance().useGlobalGhostModeValue(
+	) | rpl::map([=](bool) {
+		return AyuSettings::ghost(session).sendReadMessagesValue();
+	}) | rpl::flatten_latest() | rpl::distinct_until_changed() | rpl::skip(1);
+	return rpl::merge(
+		session->settings().chatReadRulesChanges(),
+		std::move(account) | rpl::to_empty);
+}
+
 bool ReadAfterAction(not_null<PeerData*> peer) {
 	const auto &ghost = AyuSettings::ghost(&peer->session());
 	return Get(peer).read == Rule::Inherit

@@ -30,6 +30,8 @@ namespace Window {
 namespace Notifications {
 namespace Default {
 namespace internal {
+[[nodiscard]] QImage NotificationMosaic(const QImage &frame);
+
 class Widget;
 class Notification;
 class HideAllButton;
@@ -271,18 +273,21 @@ private:
 	void paintTitle(QPainter &p);
 	void paintText(QPainter &p);
 	void customEmojiCallback();
+	[[nodiscard]] bool concealPreview() const;
 
 	[[nodiscard]] Notifications::Manager::NotificationId myId() const;
 
 	const not_null<PeerData*> _peer;
 
 	QImage _cache;
+	QImage _mosaic;
 	Ui::Text::String _titleCache;
 	Ui::Text::String _textCache;
 	QRect _titleRect;
 	QRect _textRect;
 
 	bool _hideReplyButton = false;
+	bool _mouseOver = false;
 	bool _actionsVisible = false;
 	bool _textsRepaintScheduled = false;
 	Ui::Animations::Simple a_actionsOpacity;

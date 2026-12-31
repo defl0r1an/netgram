@@ -617,7 +617,8 @@ template <typename Id>
 				MTP_int(file.preview->height),
 				MTPint(),
 				MTPdouble(),
-				MTPstring()));
+				MTPstring(),
+				MTPVideoMessageDisplayMetadata()));
 		} else {
 			attributes.push_back(MTP_documentAttributeImageSize(
 				MTP_int(file.preview->width),

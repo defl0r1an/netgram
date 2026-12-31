@@ -1,0 +1,117 @@
+"""Source guards for the 7.6.0 read policy and delayed reports."""
+from pathlib import Path
+
+
+SRC = Path(__file__).resolve().parents[1]
+
+
+def source(name):
+    return (SRC / name).read_text(encoding="utf-8")
+
+
+def body(name, signature):
+    return source(name).split(signature, 1)[1].split("\n}", 1)[0]
+
+
+def test_policy_is_session_specific_and_reactive():
+    privacy = "netgram/chat_privacy.cpp"
+    by_id = body(privacy, "bool SendRead(not_null<Main::Session*>")
+    assert "peerId && Resolve(" in by_id
+    assert "session->settings().chatRules(peerId).read" in by_id
+    assert "AyuSettings::ghost(session).sendReadMessages()" in by_id
+    assert "session->data()" not in by_id  # Outbox restored before peer cache.
+    changes = body(privacy, "rpl::producer<> ReadPolicyChanges(")
+    assert "useGlobalGhostModeValue(" in changes
+    assert "sendReadMessagesValue()" in changes
+    assert "flatten_latest()" in changes
+    assert "chatReadRulesChanges()" in changes
+    assert "skip(1)" in changes
+
+
+def test_explicit_ratings_and_passive_feed_events():
+    feed = "api/api_feed_events.cpp"
+    allowed = body(feed, "bool CanSendFeedEvent(")
+    assert "FeedAction::LikePost" in allowed and "FeedAction::HidePost" in allowed
+    assert allowed.index("return true;") < allowed.index("SendRead(event.peer)")
+    assert "event.contextPeer" in allowed and allowed.count("SendRead(") == 2
+    visits = source("history/view/history_view_visit_actions.cpp")
+    assert ".contextPeer = item->history()->peer->id" in visits
+    assert ".contextPeer = place->id" in visits
+    add = body(feed, "void FeedEvents::add(")
+    assert add.index("CanSendFeedEvent(event)") < add.index("_listViews.emplace(")
+    timed = body(feed, "void FeedEvents::addTimed(")
+    assert timed.index("CanSendFeedEvent(event)") < timed.index("hold(event,")
+    assert timed.index("drop(id)") < timed.rindex("CanSendFeedEvent(event)") < timed.index("push(")
+    assert "CanSendFeedEvent(event)" in body(feed, "uint64 FeedEvents::hold(")
+
+
+def test_outbox_restore_resend_and_rule_changes():
+    feed = "api/api_feed_events.cpp"
+    restore = body(feed, "FeedEvents::FeedEvents(")
+    assert restore.index("IsRating(event)") < restore.index("SendRead(") < restore.index("_pending.push_back(")
+    assert "ReadPolicyChanges(" in restore and "discardPassiveEvents();" in restore
+    reset = body(feed, "void FeedEvents::discardPassiveEvents(")
+    for check in ("cancel()", "_timed.clear()", "_pending.clear()", "IsRating(", "writeOutbox()"):
+        assert check in reset, check
+    assert "_ratings.clear()" not in reset and "_held.clear()" not in reset
+    assert "SendRead(" in body(feed, "bool FeedEvents::prune(")
+    send = body(feed, "void FeedEvents::send(")
+    assert send.index("prune()") < send.index("MTPmessages_ReportFeedEvents(")
+
+
+def test_disallowed_intervals_are_not_reported():
+    tracker = "history/view/history_view_read_metrics_tracker.cpp"
+    read = body(tracker, "std::optional<FullMsgId> ReadSource(")
+    assert "SendRead(place)" in read and "SendRead(from)" in read
+    collect = body(tracker, "ReadMetricsTracker::ReadMetricsTracker(")
+    assert "ReadPolicyChanges(" in collect and "_tracked.clear()" in collect
+    metrics = "api/api_read_metrics.cpp"
+    add = body(metrics, "void ReadMetrics::add(")
+    assert add.index("SendRead(peer)") < add.index("_pending[peer]")
+    init = body(metrics, "ReadMetrics::ReadMetrics(")
+    assert "ReadPolicyChanges(" in init and "_requests.clear()" in init
+    assert "SendRead(" in body(metrics, "void ReadMetrics::prune(")
+    send = body(metrics, "void ReadMetrics::send(")
+    assert send.index("prune()") < send.index("MTPmessages_ReportReadMetrics(")
+    assert "SendRead(peer)" in send  # Flood retry.
+    dialogs = "dialogs/dialogs_inner_widget.cpp"
+    assert "SendRead(history->peer)" in body(dialogs, "InnerWidget::listViewRows()")
+    assert "_listViews->moved();" in body(dialogs, "ReadPolicyChanges(&session())")
+
+
+def test_news_cursor_cannot_skip_a_protected_channel():
+    api = "api/api_news_feed.cpp"
+    allowed = body(api, "bool NewsReadMark::maySend(")
+    assert "channels.contains(till.fullId.peer)" in allowed
+    assert "ranges::all_of(channels" in allowed and "SendRead(_session, id)" in allowed
+    assert "!maySend(till, channels)" in body(api, "void NewsReadMark::read(")
+    send = body(api, "void NewsReadMark::send(")
+    assert send.index("!maySend(") < send.index("MTPfeed_ReadFeed(")
+    reset = body(api, "NewsReadMark::NewsReadMark(")
+    assert reset.index("_sent = Read();") < reset.rindex("dropPending();")
+    news = "dialogs/dialogs_news_list.cpp"
+    seen = body(news, "void NewsList::markSeen(")
+    assert seen.index("SendRead(") < seen.index("_seenItems.emplace(")
+    advance = body(news, "void NewsList::readSeen(")
+    assert advance.index("SendRead(") < advance.index("barrier = position")
+    assert "UserDataFlag::Premium" in body(api, "bool NewsAvailable(")
+    assert "PeerPremiumValue(session->user())" in body(api, "rpl::producer<bool> NewsAvailableValue(")
+
+
+def test_music_respects_context_and_retries():
+    music = "media/player/media_player_listen_tracker.cpp"
+    allowed = body(music, "bool CanReportListen(")
+    assert "contextId" in allowed and "SendRead(&document->session(), contextId.peer)" in allowed
+    update = body(music, "void MusicListenTracker::update(")
+    assert "_contextId != contextId" in update and "ReadPolicyChanges(" in update
+    assert update.index("CanReportListen(") < update.index("_document = document;")
+    report = body(music, "void MusicListenTracker::report(")
+    assert report.index("CanReportListen(") < report.index("MTPmessages_ReportMusicListen(")
+    assert report.index("FILE_REFERENCE_") < report.rindex("CanReportListen(") < report.index("refreshFileReference(")
+
+
+if __name__ == "__main__":
+    for name, value in list(globals().items()):
+        if name.startswith("test_") and callable(value):
+            value()
+    print("ok")

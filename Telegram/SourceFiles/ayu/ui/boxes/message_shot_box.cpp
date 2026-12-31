@@ -291,7 +291,9 @@ void MessageShotBox::setupContent() {
 				},
 				content->lifetime());
 
-			Ui::show(std::move(box), Ui::LayerOption::KeepOther);
+			_config.controller->show(
+			std::move(box),
+			Ui::LayerOption::KeepOther);
 		});
 	AddButtonWithIcon(
 		content,

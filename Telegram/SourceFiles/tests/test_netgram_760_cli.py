@@ -1,0 +1,94 @@
+"""Startup, restart, logging and native menu integration for netgram 7.6."""
+from pathlib import Path
+import re
+
+
+SRC = Path(__file__).resolve().parents[1]
+
+
+def source(name):
+    return (SRC / name).read_text(encoding="utf-8")
+
+
+def test_options_and_legacy_aliases():
+    options = source("core/cli/cli_options.h")
+    table = options.split("constexpr Option kOptions[] = {", 1)[1].split("};", 1)[0]
+    for name in (
+        "--ghost", "-ghost", "-testagent", "-debug", "-autostart", "-startintray",
+        "-key", "-workdir", "-scale", "-fixprevious", "-cleanup", "-tosettings",
+        "-quit", "-noupdate", "--", "--no-log-file", "--help", "--version",
+        "--notifications", "--folders", "--theme", "--proxy", "--check-for-updates",
+    ):
+        assert table.count(f'"{name}"') == 1, name
+    keys = options.split("enum class Key {", 1)[1].split("Count,", 1)[0]
+    assert re.findall(r"\b(\w+),", keys) == re.findall(r"{ Key::(\w+),", table)
+    parser = source("core/cli/cli_parser.cpp")
+    assert "options.ghost = has(Key::Ghost)" in parser
+    assert "options.debug = has(Key::Debug) || options.testAgent" in parser
+    launcher = source("core/launcher.cpp")
+    assert launcher.index("cSetGhost(_launch.options.ghost)") < launcher.index("\n\tinit();")
+    assert "Launcher::processArguments(" not in launcher
+    app = source("core/application.cpp")
+    assert app.index("AutostartValidate();") < app.index("options.autoStart && Platform::AutostartSkip()")
+    assert "cLaunchMode()" not in app
+
+
+def test_private_arguments_and_working_directory():
+    logs = source("logs.cpp")
+    assert "Core::Cli::LogSummary(launcher.launchRequest())" in logs
+    assert "launcher.arguments()" not in logs
+    assert "LogsData->mainEnabled() && !launcher.customWorkingDir()" in logs
+    assert "if (i != LogDataMain || !options.noLogFile)" in logs
+    write = logs.split("void _logsWrite(", 1)[1].split("\n}", 1)[0]
+    assert "LogsData->mainEnabled()" in write and "AlwaysWriteLogData(type)" in write
+    assert "RunScopedDebugLogPath(type, debugLogRunId)" in logs
+    parser = source("core/cli/cli_parser.cpp")
+    summary = parser.split("QString LogSummary(", 1)[1].split("\n}", 1)[0]
+    assert "open->targets.size()" in summary
+    for private in ("<< options.workingDirectory", "<< options.dataKey", "options.ghost", "->argument"):
+        assert private not in summary, private
+
+
+def test_startup_ghost_is_transient_and_applies_to_new_accounts():
+    settings = source("ayu/ayu_settings.cpp")
+    ghost = settings.split("AyuSettings::ghost(uint64 userId)", 1)[1].split("\n}", 1)[0]
+    assert "getOverriddenGhostUserId(userId)" in ghost
+    assert "cGhost() && !startup.applied" in ghost
+    assert "save();" not in ghost and "setUseGlobalGhostMode(" not in ghost
+    for field in ("readMessages", "readStories", "onlinePackets", "uploadProgress", "offlinePacketAfterOnline"):
+        assert f"startup.{field} = account." in ghost
+        assert f"s._startupGhost.{field}.value_or(" in settings
+        assert settings.count(f"_startupGhost.{field}.reset();") == 2
+
+
+def test_relaunch_preserves_privacy_and_install_identity():
+    restart = source("core/cli/cli_restart.cpp").split("QStringList UntranslocatedArguments(", 1)[0]
+    assert "RestartName(Key::Ghost)" in restart and "RestartName(Key::NoLogFile)" in restart
+    for path in ("_other/updater_win.cpp", "_other/updater_osx.m", "_other/updater_linux.cpp"):
+        updater = source(path)
+        assert updater.count('-ghost"') == 2 and updater.count('--no-log-file"') == 2, path
+    windows = source("_other/updater_win.cpp")
+    assert 'L"Result arguments: "' not in windows and 'L"Argument: "' not in windows
+    guid = "AB8971FC-807B-4A9C-B914-53D1B54461E8"
+    assert "{" + guid + "}_is1" in windows
+    assert guid in source("core/version.h") and guid in source("../build/setup.iss")
+    assert 'L"netgram.exe"' in windows and 'L"https://github.com/defl0r1an/netgram"' in windows
+    assert 'L"netgram"' in windows and 'L"Telegram.exe"' not in windows
+
+
+def test_native_ghost_menu_and_update_action():
+    menu = source("platform/mac/global_menu_mac.mm")
+    assert "buildGhostModeMenu(NSMenu *menu)" in menu
+    assert "QMenu *" not in menu and "QAction *" not in menu
+    assert "if (!window || window->locked())" in menu
+    assert "SetMenuActionEnabled(_ghostMode, !next.ghostDisabled)" in menu
+    assert "ghost->setUseScheduledMessages(false)" in menu
+    assert "ghost->setMarkReadAfterAction(false)" in menu
+    assert "checker.checkNow(Checker::Origin::Manual)" in menu
+
+
+if __name__ == "__main__":
+    for name, value in list(globals().items()):
+        if name.startswith("test_") and callable(value):
+            value()
+    print("ok")

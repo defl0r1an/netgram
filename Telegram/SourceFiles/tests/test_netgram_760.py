@@ -1,0 +1,82 @@
+"""Cross-check the compatibility seams introduced by Telegram Desktop 7.6."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+SRC = Path(__file__).resolve().parents[1]
+
+
+def source(name):
+    return (SRC / name).read_text(encoding="utf-8")
+
+
+def test_updater_stays_on_netgram():
+    updater = source("core/update_checker.cpp")
+    assert "make_unique<MtpChecker>" not in updater
+    assert "std::make_unique<HttpChecker>(_testing)" in updater
+    assert "startImplementation(&_mtpImplementation, nullptr)" in updater
+    assert "kUpdaterTimeout" not in updater
+    assert "Test::SuppressUpdateChecks()" in updater
+    assert "checker.checkNow(Core::UpdateChecker::Origin::Manual)" in source(
+        "settings/sections/settings_advanced.cpp")
+
+
+def test_new_sensitive_calls_are_private():
+    native = source("netgram/plugins/plugins.cpp")
+    deny = native.split("bool SandboxRequestAllowed(", 1)[1].split("\n}", 1)[0]
+    for name in (
+        "account_requestSimBindNative", "account_confirmSimBindNative",
+        "account_reportSimStatus", "fragment_assignUsername",
+        "agent_connect", "agent_disconnect", "agent_getSettings",
+        "agent_setModel", "agent_setEffort", "agent_setActiveProvider",
+        "messages_reportReadMetrics", "messages_reportFeedEvents",
+        "messages_reportMusicListen",
+    ):
+        assert f"mtpTypeId(mtpc_{name})" in deny, name
+    assert "'agent.connect.key'" in source("codegen/scheme/codegen_scheme.py")
+    dump = source("mtproto/protocol/mtproto_dump_to_text.cpp")
+    assert "base::take(to.hideLeaf)" in dump and 'to.add("[HIDDEN]")' in dump
+
+
+def test_proxy_checks_keep_their_own_transport():
+    socket = source("mtproto/details/mtproto_web_proxy_socket.cpp")
+    assert "Transport::ForCheck(proxy, _checkLifetime)" in socket
+    assert "ProxyConnectionUse::ProxyCheck" in socket
+    check = source("mtproto/proxy/check.cpp")
+    assert "state->mtproxyAttempt.use = ProxyConnectionUse::ProxyCheck" in check
+    assert "MTP::StartProxyCheck(" in source("core/control/external_control.cpp")
+    assert "checkAttemptsExhausted(key);" in source("mtproto/details/mtproto_domain_resolver.cpp")
+    instance = source("mtproto/instance/mtp_instance.cpp")
+    assert instance.count("_instance->proxyDomainResolved(") == 1
+    assert "base::take(_timeDoneCallback)();" in source("mtproto/config/special_config_request.cpp")
+
+
+def test_preflight_is_injectable_without_changing_production_sources():
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        for name in (
+            "tests/prepare_netgram_release_preflight.py", "tests/netgram_release_preflight.cpp",
+            "netgram/plugins/plugins.cpp", "netgram/plugins/plugins_ui.cpp",
+        ):
+            target = root / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            target.write_bytes((SRC / name).read_bytes())
+        (root / "test").mkdir()
+        subprocess.run([sys.executable, "-B", str(root / "tests/prepare_netgram_release_preflight.py")],
+                       check=True, timeout=30)
+        scenario = (root / "test/test_scenario.cpp").read_text(encoding="utf-8")
+        for marker in ("folders: undo removal", "notifications: opt-in",
+                       "CLI: private arguments omitted", "privacy: blocked views",
+                       "topic hidden before restart"):
+            assert marker in scenario
+        assert "CheckActivityForPreflight" not in source("netgram/plugins/plugins.cpp")
+        assert "CheckActivityForPreflight" in (root / "netgram/plugins/plugins.cpp").read_text(encoding="utf-8")
+
+
+if __name__ == "__main__":
+    for name, value in list(globals().items()):
+        if name.startswith("test_") and callable(value):
+            value()
+    print("ok")

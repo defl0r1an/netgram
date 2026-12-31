@@ -11,7 +11,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/integration.h"
 #include "chat_helpers/emoji_keywords.h"
 #include "core/application.h"
-#include "core/application.h"
 #include "core/core_settings.h"
 #include "data/stickers/data_custom_emoji.h"
 #include "data/stickers/data_stickers.h"
@@ -115,7 +114,6 @@ private:
 
 	[[nodiscard]] int scrollCurrent() const;
 	void scrollTo(int value, anim::type animated = anim::type::instant);
-	void stopAnimations();
 
 	[[nodiscard]] not_null<Ui::Text::CustomEmoji*> resolveCustomEmoji(
 		not_null<DocumentData*> document);
@@ -563,11 +561,6 @@ void SuggestionsWidget::scrollTo(int value, anim::type animated) {
 	}
 	_scrollValue = value;
 	update();
-}
-
-void SuggestionsWidget::stopAnimations() {
-	_scrollValue = _scrollAnimation.value(_scrollValue);
-	_scrollAnimation.stop();
 }
 
 void SuggestionsWidget::setPressed(int pressed) {

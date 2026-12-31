@@ -13,6 +13,7 @@
 #include "rpl/variable.h"
 
 #include <map>
+#include <optional>
 #include <unordered_set>
 
 
@@ -159,6 +160,18 @@ public:
 
 private:
 	friend class AyuSettings;
+
+	// -ghost overrides are local to the running process. A user edit
+	// releases only the edited preference for normal serialization.
+	struct StartupGhost {
+		bool applied = false;
+		std::optional<bool> readMessages;
+		std::optional<bool> readStories;
+		std::optional<bool> onlinePackets;
+		std::optional<bool> uploadProgress;
+		std::optional<bool> offlinePacketAfterOnline;
+	};
+	StartupGhost _startupGhost;
 
 	rpl::variable<bool> _sendReadMessages = true;
 	rpl::variable<bool> _sendReadStories = true;

@@ -124,7 +124,6 @@ Toggle {
 	shift: pixels;
 	diameter: pixels;
 	width: pixels;
-	animPadding: pixels;
 	xsize: pixels;
 	vsize: pixels;
 	vshift: pixels;
@@ -861,20 +860,16 @@ defaultRadio: Radio {
 	duration: universalDuration;
 	rippleAreaPadding: 8px;
 }
-defaultToggleDuration: universalDuration;
-defaultToggleShift: 1px;
-defaultToggleDiameter: 16px;
 defaultToggle: Toggle {
 	toggledBg: windowBg;
 	toggledFg: windowBgActive;
 	untoggledBg: windowBg;
 	untoggledFg: checkboxFg;
-    duration: 150;
+	duration: universalDuration;
 	border: 2px;
-	shift: -2px;
-	diameter: 14px;
+	shift: 1px;
+	diameter: 16px;
 	width: 14px;
-	animPadding: 2px;
 	xsize: 0px;
 	vsize: 0px;
 	vshift: 0px;

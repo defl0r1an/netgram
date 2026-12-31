@@ -1,6 +1,11 @@
 #pragma once
 
 class PeerData;
+struct PeerId;
+
+namespace Main {
+class Session;
+} // namespace Main
 
 namespace Netgram::Privacy {
 
@@ -24,6 +29,8 @@ struct ChatRules {
 };
 
 [[nodiscard]] bool SendRead(not_null<PeerData*> peer, bool passthrough = false);
+[[nodiscard]] bool SendRead(not_null<Main::Session*> session, PeerId peerId);
+[[nodiscard]] rpl::producer<> ReadPolicyChanges(not_null<Main::Session*> session);
 [[nodiscard]] bool ReadAfterAction(not_null<PeerData*> peer);
 [[nodiscard]] bool SendActivity(not_null<PeerData*> peer);
 [[nodiscard]] bool SaveDeleted(not_null<PeerData*> peer);

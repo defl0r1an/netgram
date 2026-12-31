@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/unixtime.h"
 #include "core/application.h"
 #include "data/data_peer.h"
+#include "netgram/chat_privacy.h"
 
 namespace Api {
 namespace {
@@ -69,11 +70,28 @@ ReadMetrics::ReadMetrics(not_null<ApiWrap*> api)
 : _api(&api->instance())
 , _timer([=] { send(); })
 , _ageTimer([=] { dropAged(); }) {
+	Netgram::Privacy::ReadPolicyChanges(&api->session()) | rpl::on_next([=] {
+		// Reports for forwarded posts no longer include the viewing chat.
+		// Drop unconfirmed batches, including calls waiting for connectivity.
+		_timer.cancel();
+		_ageTimer.cancel();
+		_pending.clear();
+		if (!_requests.empty()) {
+			for (const auto &[peer, request] : _requests) {
+				_api.request(request.id).cancel();
+			}
+			_requests.clear();
+			finished();
+		}
+	}, _privacyLifetime);
 }
 
 void ReadMetrics::add(
 		not_null<PeerData*> peer,
 		FinalizedReadMetric metric) {
+	if (!Netgram::Privacy::SendRead(peer)) {
+		return;
+	}
 	_pending[peer].push_back(metric);
 	if (!_timer.isActive()) {
 		_timer.callOnce(kSendTimeout);
@@ -154,7 +172,9 @@ void ReadMetrics::send() {
 			// after the wait, ahead of the ones queued since. Any other
 			// error drops them (a read is sent at most once), and so does
 			// any error at quit.
-			if (!MTP::IsFloodError(error) || Core::Quitting()) {
+			if (!MTP::IsFloodError(error)
+				|| Core::Quitting()
+				|| !Netgram::Privacy::SendRead(peer)) {
 				finish(peer);
 				return;
 			}
@@ -174,6 +194,10 @@ void ReadMetrics::send() {
 void ReadMetrics::prune() {
 	const auto oldest = base::unixtime::now() - kMaxEventAge;
 	for (auto i = _pending.begin(); i != _pending.end();) {
+		if (!Netgram::Privacy::SendRead(i->first)) {
+			i = _pending.erase(i);
+			continue;
+		}
 		auto &list = i->second;
 		std::erase_if(list, [&](const FinalizedReadMetric &m) {
 			return (m.eventTime <= oldest);

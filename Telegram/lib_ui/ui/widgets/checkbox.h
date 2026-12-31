@@ -11,6 +11,10 @@
 #include "ui/text/text.h"
 #include "styles/style_widgets.h"
 
+// AyuGram includes
+#include "ayu/ayu_material_switch.h"
+
+
 class QPainter;
 
 namespace Ui {
@@ -20,14 +24,14 @@ public:
 	AbstractCheckView(int duration, bool checked, Fn<void()> updateCallback);
 
 	void setChecked(bool checked, anim::type animated);
-	void finishAnimating();
+	virtual void finishAnimating();
 	void setUpdateCallback(Fn<void()> updateCallback);
 	bool checked() const {
 		return _checked;
 	}
 	void update();
-	float64 currentAnimationValue();
-	bool animating() const;
+	virtual float64 currentAnimationValue();
+	virtual bool animating() const;
 
 	auto checkedChanges() const {
 		return _checks.events();
@@ -43,6 +47,9 @@ public:
 	virtual bool checkRippleStartPosition(QPoint position) const = 0;
 
 	virtual ~AbstractCheckView() = default;
+
+protected:
+	virtual void startToggleAnimation();
 
 private:
 	virtual void checkedChangedHook(anim::type animated) {
@@ -151,12 +158,23 @@ public:
 	QImage prepareRippleMask() const override;
 	bool checkRippleStartPosition(QPoint position) const override;
 	void setLocked(bool locked);
+	void setPressed(bool pressed);
+	void setClock(bool clock);
+	[[nodiscard]] QMargins paintMargins() const;
+
+	void finishAnimating() override;
+	float64 currentAnimationValue() override;
+	bool animating() const override;
+
+protected:
+	void startToggleAnimation() override;
 
 private:
 	void paintXV(QPainter &p, int left, int top, int outerWidth, float64 toggled, const QBrush &brush);
 	QSize rippleSize() const;
 
 	not_null<const style::Toggle*> _st;
+	AyuUi::MaterialSwitch _material;
 	bool _locked = false;
 
 };

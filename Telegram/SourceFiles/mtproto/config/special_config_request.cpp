@@ -281,10 +281,10 @@ void SpecialConfigRequest::performRequest(const Attempt &attempt) {
 	});
 }
 
-void SpecialConfigRequest::handleHeaderUnixtime(
+bool SpecialConfigRequest::handleHeaderUnixtime(
 		not_null<QNetworkReply*> reply) {
 	if (reply->error() != QNetworkReply::NoError) {
-		return;
+		return false;
 	}
 	const auto date = QString::fromLatin1([&] {
 		for (const auto &pair : reply->rawHeaderPairs()) {
@@ -296,17 +296,15 @@ void SpecialConfigRequest::handleHeaderUnixtime(
 	}());
 	if (date.isEmpty()) {
 		LOG(("Config Error: No 'Date' header received."));
-		return;
+		return false;
 	}
 	const auto parsed = ParseHttpDate(date);
 	if (!parsed.isValid()) {
 		LOG(("Config Error: Bad 'Date' header received: %1").arg(date));
-		return;
+		return false;
 	}
 	base::unixtime::http_update(parsed.toSecsSinceEpoch());
-	if (_timeDoneCallback) {
-		_timeDoneCallback();
-	}
+	return true;
 }
 
 void SpecialConfigRequest::requestFinished(
@@ -314,7 +312,10 @@ void SpecialConfigRequest::requestFinished(
 		not_null<QNetworkReply*> reply) {
 	const auto result = finalizeRequest(reply);
 	if (_timeDoneCallback) {
-		handleHeaderUnixtime(reply);
+		const auto updated = handleHeaderUnixtime(reply);
+		if (updated || (_attempts.empty() && _requests.empty())) {
+			base::take(_timeDoneCallback)();
+		}
 		return;
 	}
 	if (!_callback || result.isEmpty()) {

@@ -388,6 +388,8 @@ int main(int argc, char *argv[]) {
 	bool autostart = false;
 	bool debug = false;
 	bool tosettings = false;
+	bool ghost = false;
+	bool noLogFile = false;
 	bool startintray = false;
 	bool customWorkingDir = false;
 	bool justUpdate = false;
@@ -401,6 +403,10 @@ int main(int argc, char *argv[]) {
 			autostart = true;
 		} else if (equal(argv[i], "-debug")) {
 			debug = _debug = true;
+		} else if (equal(argv[i], "-ghost")) {
+			ghost = true;
+		} else if (equal(argv[i], "--no-log-file")) {
+			noLogFile = true;
 		} else if (equal(argv[i], "-startintray")) {
 			startintray = true;
 		} else if (equal(argv[i], "-tosettings")) {
@@ -429,10 +435,7 @@ int main(int argc, char *argv[]) {
 	}
 	openLog();
 
-	writeLog("Updater started, new argments formatting..");
-	for (int i = 0; i < argc; ++i) {
-		writeLog("Argument: '%s'", argv[i]);
-	}
+	writeLog("Updater started.");
 	if (needupdate) writeLog("Need to update!");
 	if (autostart) writeLog("From autostart!");
 	if (writeprotected) writeLog("Write Protected folder!");
@@ -515,9 +518,13 @@ int main(int argc, char *argv[]) {
 		push("-noupdate");
 		if (autostart) push("-autostart");
 		if (debug) push("-debug");
+		if (ghost) push("-ghost");
+		if (noLogFile) push("--no-log-file");
 		if (startintray) push("-startintray");
 		if (tosettings) push("-tosettings");
-		if (key) {
+		if (key && *key == '-') {
+			push(string("-key=") + key);
+		} else if (key) {
 			push("-key");
 			push(key);
 		}
@@ -542,7 +549,7 @@ int main(int argc, char *argv[]) {
 			return 1;
 		}
 
-		writeLog("Executed Telegram, closing log and quitting..");
+		writeLog("Executed netgram, closing log and quitting..");
 	}
 
 	closeLog();

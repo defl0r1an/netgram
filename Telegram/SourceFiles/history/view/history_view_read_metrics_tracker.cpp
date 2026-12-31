@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item.h"
 #include "history/history_item_components.h"
 #include "main/main_session.h"
+#include "netgram/chat_privacy.h"
 
 namespace HistoryView {
 namespace {
@@ -42,9 +43,13 @@ Api::EventSurface ChatReadSurface(not_null<PeerData*> peer) {
 }
 
 std::optional<FullMsgId> ReadSource(not_null<HistoryItem*> item) {
+	const auto place = item->history()->peer;
 	if (!item->isRegular() || item->isService()) {
 		return std::nullopt;
-	} else if (item->history()->peer->isBroadcast()) {
+	} else if (place->isBroadcast()) {
+		if (!Netgram::Privacy::SendRead(place)) {
+			return std::nullopt;
+		}
 		return item->fullId();
 	} else if (!item->Has<HistoryMessageForwarded>()) {
 		// A message sent as a channel right in a group is no channel post.
@@ -52,7 +57,11 @@ std::optional<FullMsgId> ReadSource(not_null<HistoryItem*> item) {
 	}
 	const auto from = item->originalSender();
 	const auto id = item->originalId();
-	if (!from || !from->isBroadcast() || !IsServerMsgId(id)) {
+	if (!from
+		|| !from->isBroadcast()
+		|| !IsServerMsgId(id)
+		|| !Netgram::Privacy::SendRead(place)
+		|| !Netgram::Privacy::SendRead(from)) {
 		return std::nullopt;
 	}
 	return FullMsgId(from->id, id);
@@ -72,6 +81,14 @@ ReadMetricsTracker::ReadMetricsTracker(
 		}
 		_appActive = appActive;
 		refreshPaused(crl::now());
+	}, _lifetime);
+	Netgram::Privacy::ReadPolicyChanges(_session) | rpl::on_next([=] {
+		// Do not finalize the old viewing interval under a new permission.
+		_timer.cancel();
+		_tracked.clear();
+		_visible.clear();
+		_batchVisible.clear();
+		_parked.clear();
 	}, _lifetime);
 	_session->api().readMetrics().flushRequests(
 	) | rpl::on_next([=] {

@@ -16,28 +16,11 @@
 #include <QtGui/QtEvents>
 #include <QtCore/QtMath>
 
+// AyuGram includes
 #include "ayu/ayu_ui_settings.h"
 
+
 namespace Ui {
-namespace {
-
-int SwitchShift(not_null<const style::Toggle *> st) {
-	return AyuUiSettings::isMaterialSwitches() ? st->shift : st::defaultToggleShift;
-}
-
-int SwitchDiameter(not_null<const style::Toggle *> st) {
-	return AyuUiSettings::isMaterialSwitches() ? st->diameter : st::defaultToggleDiameter;
-}
-
-int SwitchDiameter(not_null<const style::Check *> st) {
-	return AyuUiSettings::isMaterialSwitches() ? st->diameter : st::defaultToggleDiameter;
-}
-
-int SwitchDiameter(not_null<const style::Radio *> st) {
-	return AyuUiSettings::isMaterialSwitches() ? st->diameter : st::defaultToggleDiameter;
-}
-
-} // namespace
 
 AbstractCheckView::AbstractCheckView(int duration, bool checked, Fn<void()> updateCallback)
 : _duration(duration)
@@ -54,17 +37,23 @@ void AbstractCheckView::setChecked(bool checked, anim::type animated) {
 			_updateCallback();
 		}
 	} else if (changed) {
-		_toggleAnimation.start(
-			[=] { if (_updateCallback) _updateCallback(); },
-			_checked ? 0. : 1.,
-			_checked ? 1. : 0.,
-			AyuUiSettings::isMaterialSwitches() ? _duration : st::defaultToggleDuration,
-			AyuUiSettings::isMaterialSwitches() ? anim::easeOutCubic : anim::linear);
+		startToggleAnimation();
 	}
 	checkedChangedHook(animated);
 	if (changed) {
 		_checks.fire_copy(_checked);
 	}
+}
+
+void AbstractCheckView::startToggleAnimation() {
+	_toggleAnimation.start(
+		[=] { if (_updateCallback) _updateCallback(); },
+		_checked ? 0. : 1.,
+		_checked ? 1. : 0.,
+		_duration,
+		(AyuUiSettings::isMaterialSwitches()
+			? anim::easeOutCubic
+			: anim::linear));
 }
 
 void AbstractCheckView::setUpdateCallback(Fn<void()> updateCallback) {
@@ -94,11 +83,47 @@ ToggleView::ToggleView(
 	bool checked,
 	Fn<void()> updateCallback)
 : AbstractCheckView(st.duration, checked, std::move(updateCallback))
-, _st(&st) {
+, _st(&st)
+, _material([=] { update(); }) {
+}
+
+void ToggleView::startToggleAnimation() {
+	if (!AyuUiSettings::isMaterialSwitches()) {
+		_material.finishAnimating();
+		AbstractCheckView::startToggleAnimation();
+		return;
+	}
+	const auto from = AbstractCheckView::animating()
+		? AbstractCheckView::currentAnimationValue()
+		: checked()
+		? 0.
+		: 1.;
+	AbstractCheckView::finishAnimating();
+	_material.toggle(checked(), from);
+}
+
+void ToggleView::finishAnimating() {
+	AbstractCheckView::finishAnimating();
+	_material.finishAnimating();
+}
+
+float64 ToggleView::currentAnimationValue() {
+	return _material.toggling()
+		? std::clamp(_material.progress(), 0., 1.)
+		: AbstractCheckView::currentAnimationValue();
+}
+
+bool ToggleView::animating() const {
+	return _material.toggling() || AbstractCheckView::animating();
+}
+
+QMargins ToggleView::paintMargins() const {
+	const auto skip = (getSize().height() + 5) / 6;
+	return { skip, skip, skip, skip };
 }
 
 QSize ToggleView::getSize() const {
-	return QSize(2 * _st->border + SwitchDiameter(_st) + _st->width, 2 * _st->border + SwitchDiameter(_st));
+	return QSize(2 * _st->border + _st->diameter + _st->width, 2 * _st->border + _st->diameter);
 }
 
 void ToggleView::setStyle(const style::Toggle &st) {
@@ -106,24 +131,28 @@ void ToggleView::setStyle(const style::Toggle &st) {
 }
 
 void ToggleView::paint(QPainter &p, int left, int top, int outerWidth) {
+	if (AyuUiSettings::isMaterialSwitches()) {
+		_material.paint(
+			p,
+			style::rtlrect(QRect(QPoint(left, top), getSize()), outerWidth),
+			*_st,
+			checked(),
+			currentAnimationValue());
+		return;
+	}
+
 	left += _st->border;
 	top += _st->border;
 
 	PainterHighQualityEnabler hq(p);
 	auto toggled = currentAnimationValue();
-	auto fullWidth = SwitchDiameter(_st) + _st->width;
-	auto innerDiameter = SwitchDiameter(_st) - 2 * SwitchShift(_st);
+	auto fullWidth = _st->diameter + _st->width;
+	auto innerDiameter = _st->diameter - 2 * _st->shift;
 	auto innerRadius = float64(innerDiameter) / 2.;
-	auto toggleLeft = left + anim::interpolate(0, fullWidth - SwitchDiameter(_st), toggled);
-	auto bgRect = style::rtlrect(left + SwitchShift(_st), top + SwitchShift(_st), fullWidth - 2 * SwitchShift(_st), innerDiameter, outerWidth);
-	auto fgRect = style::rtlrect(toggleLeft, top, SwitchDiameter(_st), SwitchDiameter(_st), outerWidth);
+	auto toggleLeft = left + anim::interpolate(0, fullWidth - _st->diameter, toggled);
+	auto bgRect = style::rtlrect(left + _st->shift, top + _st->shift, fullWidth - 2 * _st->shift, innerDiameter, outerWidth);
+	auto fgRect = style::rtlrect(toggleLeft, top, _st->diameter, _st->diameter, outerWidth);
 	auto fgBrush = anim::brush(_st->untoggledFg, _st->toggledFg, toggled);
-
-	auto fgRectF = QRectF(fgRect);
-	if (AyuUiSettings::isMaterialSwitches()) {
-		const auto ayuToggleAnim = anim::interpolateToF(_st->animPadding, 0, toggled);
-		fgRectF.setRect(fgRectF.x() + ayuToggleAnim / 2., fgRectF.y() + ayuToggleAnim / 2., fgRectF.width() - ayuToggleAnim, fgRectF.height() - ayuToggleAnim);
-	}
 
 	p.setPen(Qt::NoPen);
 	p.setBrush(fgBrush);
@@ -133,7 +162,7 @@ void ToggleView::paint(QPainter &p, int left, int top, int outerWidth) {
 	pen.setWidth(_st->border);
 	p.setPen(pen);
 	p.setBrush(anim::brush(_st->untoggledBg, _st->toggledBg, toggled));
-	p.drawEllipse(fgRectF);
+	p.drawEllipse(fgRect);
 
 	if (_locked || _st->xsize > 0) {
 		p.setPen(Qt::NoPen);
@@ -155,8 +184,8 @@ void ToggleView::paintXV(QPainter &p, int left, int top, int outerWidth, float64
 	if (toggled < 1) {
 		// Just X or X->V.
 		const auto xSize = 0. + _st->xsize;
-		const auto xLeft = left + (SwitchDiameter(_st) - xSize) / 2.;
-		const auto xTop = top + (SwitchDiameter(_st) - xSize) / 2.;
+		const auto xLeft = left + (_st->diameter - xSize) / 2.;
+		const auto xTop = top + (_st->diameter - xSize) / 2.;
 		QPointF pathX[] = {
 			{ xLeft, xTop + stroke },
 			{ xLeft + stroke, xTop },
@@ -178,7 +207,7 @@ void ToggleView::paintXV(QPainter &p, int left, int top, int outerWidth, float64
 			// X->V.
 			const auto vSize = 0. + _st->vsize;
 			const auto fSize = (xSize + vSize - 2. * stroke);
-			const auto vLeft = left + (SwitchDiameter(_st) - fSize) / 2.;
+			const auto vLeft = left + (_st->diameter - fSize) / 2.;
 			const auto vTop = 0. + xTop + _st->vshift;
 			QPointF pathV[] = {
 				{ vLeft, vTop + xSize - vSize + stroke },
@@ -205,10 +234,10 @@ void ToggleView::paintXV(QPainter &p, int left, int top, int outerWidth, float64
 	} else {
 		// Just V.
 		const auto xSize = 0. + _st->xsize;
-		const auto xTop = top + (SwitchDiameter(_st) - xSize) / 2.;
+		const auto xTop = top + (_st->diameter - xSize) / 2.;
 		const auto vSize = 0. + _st->vsize;
 		const auto fSize = (xSize + vSize - 2. * stroke);
-		const auto vLeft = left + (SwitchDiameter(_st) - (_st->xsize + _st->vsize - 2. * stroke)) / 2.;
+		const auto vLeft = left + (_st->diameter - (_st->xsize + _st->vsize - 2. * stroke)) / 2.;
 		const auto vTop = 0. + xTop + _st->vshift;
 		QPointF pathV[] = {
 			{ vLeft, vTop + xSize - vSize + stroke },
@@ -245,8 +274,20 @@ bool ToggleView::checkRippleStartPosition(QPoint position) const {
 void ToggleView::setLocked(bool locked) {
 	if (_locked != locked) {
 		_locked = locked;
+		_material.setLocked(locked);
 		update();
 	}
+}
+
+void ToggleView::setPressed(bool pressed) {
+	if (AyuUiSettings::isMaterialSwitches() || !pressed) {
+		_material.setPressed(pressed, checked());
+	}
+}
+
+void ToggleView::setClock(bool clock) {
+	_material.setClock(clock);
+	update();
 }
 
 CheckView::CheckView(const style::Check &st, bool checked, Fn<void()> updateCallback) : AbstractCheckView(st.duration, checked, std::move(updateCallback))

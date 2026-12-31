@@ -53,7 +53,10 @@ struct FeedEvent {
 	FeedAction action = FeedAction::OpenPost;
 	FeedEventKind kind = FeedEventKind::None;
 	ReadMetricTag tag;
+	PeerId contextPeer; // Local only, for a post forwarded to another chat.
 };
+
+[[nodiscard]] bool CanSendFeedEvent(const FeedEvent &event);
 
 class FeedEvents final : public base::has_weak_ptr {
 public:
@@ -81,6 +84,7 @@ private:
 	[[nodiscard]] bool repeated(const FeedEvent &event);
 	void push(MTPInputFeedEvent &&event);
 	void sendRating(const MTPInputFeedEvent &event);
+	void discardPassiveEvents();
 	bool prune();
 	void send();
 	void resend();
@@ -111,6 +115,7 @@ private:
 	base::flat_map<uint64, MTPInputFeedEvent> _held;
 	base::flat_set<FullMsgId> _listViews;
 	base::flat_map<uint64, rpl::lifetime> _timed;
+	rpl::lifetime _privacyLifetime;
 
 };
 

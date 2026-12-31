@@ -98,6 +98,10 @@ struct Settings {
 		return singlePeer.type() != mtpc_inputPeerEmpty;
 	}
 
+	bool hasDateLimits() const {
+		return singlePeerDateRange.hasLimits();
+	}
+
 	bool onlySingleTopic() const {
 		return onlySinglePeer() && singleTopicRootId != 0;
 	}

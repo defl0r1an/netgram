@@ -33,7 +33,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "api/api_updates.h"
 #include "apiwrap.h"
 #include "base/qt/qt_key_modifiers.h"
-#include "base/call_delayed.h"
 #include "base/options.h"
 #include "base/random.h"
 #include "base/unique_qptr.h"
@@ -47,7 +46,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/peers/edit_peer_info_box.h"
 #include "boxes/peers/manage_community_box.h"
 #include "boxes/peers/prepare_short_info_box.h"
-#include "boxes/about_box.h"
 #include "boxes/choose_filter_box.h"
 #include "boxes/create_poll_box.h"
 #include "boxes/delete_messages_box.h"
@@ -59,13 +57,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/premium_preview_box.h"
 #include "boxes/report_messages_box.h"
 #include "boxes/select_future_owner_box.h"
-#include "boxes/share_box.h"
-#include "boxes/star_gift_box.h"
 #include "boxes/story_drafts_box.h"
 #include "calls/calls_instance.h"
-#include "chat_helpers/compose/compose_show.h"
-#include "chat_helpers/message_field.h"
-#include "chat_helpers/share_message_phrase_factory.h"
 #include "core/application.h"
 #include "core/ui_integration.h"
 #include "data/components/scheduled_messages.h"
@@ -88,11 +81,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_saved_sublist.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "dialogs/dialogs_archive.h"
 #include "dialogs/dialogs_key.h"
+#include "dialogs/dialogs_undo.h"
 #include "export/export_manager.h"
 #include "history/view/controls/history_view_forward_panel.h"
 #include "history/view/history_view_context_menu.h"
 #include "history/view/history_view_schedule_box.h"
+#include "history/view/history_view_unpin.h"
 #include "history/history.h"
 #include "history/history_item_components.h"
 #include "history/history_item_helpers.h" // GetErrorForSending.
@@ -113,8 +109,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session_settings.h"
 #include "mainwidget.h"
 #include "media/stories/media_stories_post.h"
-#include "menu/menu_check_item.h"
-#include "menu/menu_mark_as_read.h"
 #include "menu/menu_mute.h"
 #include "menu/menu_ttl_validator.h"
 #include "mtproto/config/mtproto_config.h"
@@ -124,20 +118,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "support/support_helper.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/controls/feature_list.h"
-#include "ui/controls/userpic_button.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
-#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/chat_filters_tabs_strip.h"
 #include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
-#include "ui/wrap/slide_wrap.h"
-#include "ui/wrap/vertical_layout.h"
-#include "ui/basic_click_handlers.h"
 #include "ui/delayed_activation.h"
 #include "ui/ui_utility.h"
 #include "ui/vertical_list.h"
@@ -202,6 +191,7 @@ void ShareBotGame(
 					bot->inputUser(),
 					MTP_string(shortName))),
 			MTP_string(),
+			MTPVector<MTPTranscriptionTimestamp>(), // transcription_timestamps
 			MTP_long(randomId),
 			MTPReplyMarkup(),
 			MTPVector<MTPMessageEntity>(),
@@ -225,7 +215,7 @@ const char kOptionViewProfileInChatsListContextMenu[]
 
 namespace {
 
-constexpr auto kArchivedToastDuration = crl::time(5000);
+constexpr auto kHideArchiveToastDuration = crl::time(3000);
 
 [[nodiscard]] bool InsideCollapsedCommunity(History *history) {
 	// A member chat hidden inside a collapsed community lives in that
@@ -1679,6 +1669,7 @@ void Filler::addToggleNoForwards() {
 	const auto controller = _controller;
 	const auto peer = _peer;
 	const auto toggleNoForwards = [=](bool enabled) {
+		const auto show = controller->uiShow();
 		using Flag = MTPmessages_ToggleNoForwards::Flag;
 		peer->session().api().request(MTPmessages_ToggleNoForwards(
 			MTP_flags(Flag()),
@@ -1694,7 +1685,7 @@ void Filler::addToggleNoForwards() {
 			}
 		}).fail([=](const MTP::Error &error) {
 			if (error.type() != u"CHAT_NOT_MODIFIED"_q) {
-				controller->showToast(error.type());
+				show->showToast(error.type());
 			}
 		}).send();
 	};
@@ -2082,7 +2073,7 @@ void Filler::addVideoChat() {
 		_controller,
 		_request,
 		Ui::Menu::CreateAddActionCallback(&test));
-	if (test.actions().size() < 2) {
+	if (test.items().size() < 2) {
 		FillVideoChatMenu(_controller, _request, _addAction);
 		return;
 	}
@@ -2309,20 +2300,24 @@ void Filler::fillArchiveActions() {
 			const auto text = inmenu
 				? tr::lng_context_archive_to_list(tr::now)
 				: tr::lng_context_archive_to_menu(tr::now);
-			_addAction(text, [=] {
+			const auto toggle = [=] {
 				if (!inmenu) {
 					controller->showToast({
-						.text = {
-							tr::lng_context_archive_to_menu_info(tr::now)
-						},
+						.text = tr::lng_context_archive_to_menu_info(
+							tr::now,
+							tr::marked),
 						.st = &st::windowArchiveToast,
-						.duration = kArchivedToastDuration,
+						.duration = kHideArchiveToastDuration,
 					});
 				}
 				controller->session().settings().setArchiveInMainMenu(!inmenu);
 				controller->session().saveSettingsDelayed();
 				controller->window().hideSettingsAndLayer();
-			}, inmenu ? &st::menuIconFromMainMenu : &st::menuIconToMainMenu);
+			};
+			_addAction(
+				text,
+				toggle,
+				inmenu ? &st::menuIconFromMainMenu : &st::menuIconToMainMenu);
 		}
 
 		MarkAsReadMenu::AddChatListAction(
@@ -2357,6 +2352,7 @@ void Filler::fillArchiveActions() {
 void Filler::fillSavedSublistActions() {
 	addNewWindow(false);
 	addTogglePin();
+	addDeleteChat();
 }
 
 void Filler::fillMonoforumPeerActions() {
@@ -2445,7 +2441,7 @@ void Filler::addSetPersonalChannel() {
 void PeerMenuExportChat(
 		not_null<Window::SessionController*> controller,
 		not_null<PeerData*> peer) {
-	base::call_delayed(st::defaultPopupMenu.showDuration, [=] {
+	base::call_delayed(st::defaultPopupMenu.showDuration, controller, [=] {
 		Core::App().exportManager().start(peer);
 	});
 }
@@ -2513,7 +2509,7 @@ void PeerMenuDeleteTopicWithConfirmation(
 	const auto callback = [=](Fn<void()> &&close) {
 		close();
 		if (const auto strong = weak.get()) {
-			PeerMenuDeleteTopic(navigation, strong);
+			Dialogs::DeleteThreadWithUndo(strong);
 		}
 	};
 	const auto controller = navigation->parentController();
@@ -2544,30 +2540,6 @@ void PeerMenuDeleteTopicWithConfirmation(
 			.labelPadding = st::boxRowPadding,
 		});
 	}));
-}
-
-void PeerMenuDeleteTopic(
-		not_null<Window::SessionNavigation*> navigation,
-		not_null<PeerData*> peer,
-		MsgId rootId) {
-	const auto api = &peer->session().api();
-	api->request(MTPmessages_DeleteTopicHistory(
-		peer->input(),
-		MTP_int(rootId)
-	)).done([=](const MTPmessages_AffectedHistory &result) {
-		const auto offset = api->applyAffectedHistory(peer, result);
-		if (offset > 0) {
-			PeerMenuDeleteTopic(navigation, peer, rootId);
-		} else if (const auto forum = peer->forum()) {
-			forum->applyTopicDeleted(rootId);
-		}
-	}).send();
-}
-
-void PeerMenuDeleteTopic(
-		not_null<Window::SessionNavigation*> navigation,
-		not_null<Data::ForumTopic*> topic) {
-	PeerMenuDeleteTopic(navigation, topic->peer(), topic->rootId());
 }
 
 void PeerMenuCreatePoll(
@@ -3070,9 +3042,16 @@ object_ptr<Ui::BoxContent> PrepareChooseRecipientBox(
 			} else if (forum || monoforum || community) {
 				ChooseRecipientBoxController::rowClicked(row);
 			} else {
-				delegate()->peerListSetRowChecked(row, !row->checked());
-				_selectionChanges.fire({});
+				const auto checked = !row->checked();
+				delegate()->peerListSetRowChecked(row, checked);
+				if (checked) {
+					_selectionChanges.fire({});
+				}
 			}
+		}
+
+		void itemDeselectedHook(not_null<PeerData*> peer) override final {
+			_selectionChanges.fire({});
 		}
 
 		base::unique_qptr<Ui::PopupMenu> rowContextMenu(
@@ -3101,9 +3080,6 @@ object_ptr<Ui::BoxContent> PrepareChooseRecipientBox(
 
 		[[nodiscard]] rpl::producer<> selectionChanges() const {
 			return _selectionChanges.events_starting_with({});
-		}
-		[[nodiscard]] bool hasSelected() const {
-			return delegate()->peerListSelectedRowsCount() > 0;
 		}
 
 		[[nodiscard]] rpl::producer<Chosen> singleChosen() const {
@@ -3170,16 +3146,21 @@ object_ptr<Ui::BoxContent> PrepareChooseRecipientBox(
 			}
 			state->starsToSend = perMessage;
 		};
+		if (selectable) {
+			session->changes().peerUpdates(
+				Data::PeerUpdate::Flag::StarsPerMessage
+			) | rpl::on_next(state->refreshStarsToSend, box->lifetime());
+		}
 		box->lifetime().add([=] {
 			state->submit = nullptr;
 			state->refreshStarsToSend = nullptr;
 		});
 		raw->selectionChanges(
 		) | rpl::on_next([=] {
+			state->submitLifetime.destroy();
 			box->clearButtons();
 			state->refreshStarsToSend();
-			const auto shown = raw->hasSelected();
-			if (shown) {
+			if (box->peerListSelectedRowsCount() > 0) {
 				const auto weak = base::make_weak(box);
 				state->submit = [=](Api::SendOptions options) {
 					state->submitLifetime.destroy();
@@ -3447,8 +3428,11 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 					ChooseRecipientBoxController::rowClicked(row);
 				}
 			} else if (count) {
-				delegate()->peerListSetRowChecked(row, !row->checked());
-				_selectionChanges.fire({});
+				const auto checked = !row->checked();
+				delegate()->peerListSetRowChecked(row, checked);
+				if (checked) {
+					_selectionChanges.fire({});
+				}
 				refreshSuggestionChecked();
 			}
 		}
@@ -3458,6 +3442,10 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 				setSuggestionChecked(false);
 			}
 			return false;
+		}
+
+		void itemDeselectedHook(not_null<PeerData*> peer) override final {
+			_selectionChanges.fire({});
 		}
 
 		base::unique_qptr<Ui::PopupMenu> rowContextMenu(
@@ -3772,6 +3760,7 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 	const auto weak = base::make_weak(state->box);
 	const auto field = comment->entity();
 	state->submit = [=](Api::SendOptions options) {
+		state->submitLifetime.destroy();
 		const auto peers = state->box->collectSelectedRows();
 		auto comment = field->getTextWithAppliedMarkdown();
 		const auto checkPaid = [=] {
@@ -3830,7 +3819,7 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 		};
 		auto forwardOptions = HistoryView::Controls::NormalizeForwardOptions(
 			session,
-			itemsList,
+			owner->idsToItems(msgIds),
 			state->box->forwardOptionsData());
 		send(
 			ranges::views::all(
@@ -3932,9 +3921,16 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 		for (const auto &peer : state->box->collectSelectedRows()) {
 			perMessage += peer->starsPerMessageChecked();
 		}
+		if (!perMessage) {
+			state->starsToSend = 0;
+			return;
+		}
 		state->starsToSend = perMessage
-			* countMessages(field->getTextWithTags());
+			* countMessages(field->getTextWithAppliedMarkdown());
 	};
+	session->changes().peerUpdates(
+		Data::PeerUpdate::Flag::StarsPerMessage
+	) | rpl::on_next(state->refreshStarsToSend, state->box->lifetime());
 
 	comment->hide(anim::type::instant);
 	comment->toggleOn(state->controller->selectionChanges(
@@ -3982,11 +3978,10 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 
 	state->controller->selectionChanges(
 	) | rpl::on_next([=] {
-		const auto shown = state->controller->hasSelected();
-
+		state->submitLifetime.destroy();
 		state->box->clearButtons();
 		state->refreshStarsToSend();
-		if (shown) {
+		if (state->controller->hasSelected()) {
 			const auto send = state->box->addButton(
 				tr::lng_send_button(),
 				[=] {
@@ -4283,25 +4278,7 @@ void ToggleMessagePinned(
 			Box(PinMessageBox, item),
 			Ui::LayerOption::CloseOther);
 	} else {
-		const auto peer = item->history()->peer;
-		const auto session = &peer->session();
-		const auto callback = crl::guard(session, [=](Fn<void()> &&close) {
-			close();
-			session->api().request(MTPmessages_UpdatePinnedMessage(
-				MTP_flags(MTPmessages_UpdatePinnedMessage::Flag::f_unpin),
-				peer->input(),
-				MTP_int(itemId.msg)
-			)).done([=](const MTPUpdates &result) {
-				session->api().applyUpdates(result);
-			}).send();
-		});
-		navigation->parentController()->show(
-			Ui::MakeConfirmBox({
-				.text = tr::lng_pinned_unpin_sure(),
-				.confirmed = callback,
-				.confirmText = tr::lng_pinned_unpin(),
-			}),
-			Ui::LayerOption::CloseOther);
+		UnpinMessages(navigation, { itemId });
 	}
 }
 
@@ -4329,26 +4306,7 @@ void UnpinMessages(
 	const auto session = &navigation->session();
 	const auto callback = crl::guard(session, [=](Fn<void()> &&close) {
 		close();
-		const auto api = &session->api();
-		const auto sendRequest = [=](auto self, int index) -> void {
-			while (index < count) {
-				const auto item = session->data().message(items[index]);
-				if (!item || !item->canPin() || !item->isPinned()) {
-					++index;
-					continue;
-				}
-				api->request(MTPmessages_UpdatePinnedMessage(
-					MTP_flags(MTPmessages_UpdatePinnedMessage::Flag::f_unpin),
-					item->history()->peer->input(),
-					MTP_int(item->id)
-				)).done([=](const MTPUpdates &result) {
-					session->api().applyUpdates(result);
-					self(self, index + 1);
-				}).send();
-				return;
-			}
-		};
-		sendRequest(sendRequest, 0);
+		HistoryView::UnpinWithUndo(session, items);
 		if (onConfirmed) {
 			onConfirmed();
 		}
@@ -4387,15 +4345,12 @@ void HidePinnedBar(
 			? (top.msg - ServerMaxMsgId)
 			: top.msg;
 		if (universal) {
-			session.settings().setHiddenPinnedMessageId(
-				peer->id,
+			HistoryView::HidePinnedWithUndo(
+				peer,
 				topicRootId,
 				monoforumPeerId,
-				universal);
-			session.saveSettingsDelayed();
-			if (onHidden) {
-				onHidden();
-			}
+				universal,
+				onHidden);
 		} else {
 			session.api().requestFullPeer(peer);
 		}
@@ -4415,34 +4370,10 @@ void UnpinAllMessages(
 	const auto weak = base::make_weak(thread);
 	const auto callback = crl::guard(navigation, [=](Fn<void()> &&close) {
 		close();
-		const auto strong = weak.get();
-		if (!strong) {
-			return;
+		navigation->showBackFromStack();
+		if (const auto strong = weak.get()) {
+			HistoryView::UnpinAllWithUndo(strong);
 		}
-		const auto api = &strong->session().api();
-		const auto sendRequest = [=](auto self) -> void {
-			const auto history = strong->owningHistory();
-			const auto topicRootId = strong->topicRootId();
-			const auto sublist = strong->asSublist();
-			const auto monoforumPeerId = strong->monoforumPeerId();
-			using Flag = MTPmessages_UnpinAllMessages::Flag;
-			api->request(MTPmessages_UnpinAllMessages(
-				MTP_flags((topicRootId ? Flag::f_top_msg_id : Flag())
-					| (sublist ? Flag::f_saved_peer_id : Flag())),
-				history->peer->input(),
-				MTP_int(topicRootId.bare),
-				sublist ? sublist->sublistPeer()->input() : MTPInputPeer()
-			)).done([=](const MTPmessages_AffectedHistory &result) {
-				const auto peer = history->peer;
-				const auto offset = api->applyAffectedHistory(peer, result);
-				if (offset > 0) {
-					self(self);
-				} else {
-					history->unpinMessagesFor(topicRootId, monoforumPeerId);
-				}
-			}).send();
-		};
-		sendRequest(sendRequest);
 	});
 	navigation->parentController()->show(
 		Ui::MakeConfirmBox({
@@ -4457,25 +4388,20 @@ void ToggleHistoryArchived(
 		std::shared_ptr<ChatHelpers::Show> show,
 		not_null<History*> history,
 		bool archived) {
-	const auto callback = [=] {
-		show->showToast(Ui::Toast::Config{
-			.text = { (archived
-				? tr::lng_archived_added(tr::now)
-				: tr::lng_archived_removed(tr::now)) },
-			.iconLottie = (archived
-				? u"toast/chats_archived"_q
-				: QString()),
-			.iconLottieSize = st::toastLottieIconSize,
-			.st = &st::windowArchiveToast,
-			.duration = (archived
-				? kArchivedToastDuration
-				: Ui::Toast::kDefaultDuration),
-		});
-	};
-	history->session().api().toggleHistoryArchived(
-		history,
-		archived,
-		callback);
+	if (archived) {
+		Dialogs::ArchiveChats(std::move(show), { history });
+	} else {
+		const auto callback = [=] {
+			show->showToast({
+				.text = tr::lng_archived_removed(tr::now, tr::marked),
+				.st = &st::windowArchiveToast,
+			});
+		};
+		history->session().api().toggleHistoryArchived(
+			history,
+			false,
+			callback);
+	}
 }
 
 Fn<void()> ClearHistoryHandler(

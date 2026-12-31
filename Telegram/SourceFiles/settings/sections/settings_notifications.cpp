@@ -15,6 +15,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "boxes/ringtones_box.h"
 #include "core/application.h"
 #include "core/version.h"
+#include "base/unixtime.h"
+#include "data/notify/data_peer_notify_settings.h"
 #include "data/notify/data_notify_settings.h"
 #include "data/notify/data_peer_notify_volume.h"
 #include "data/data_chat_filters.h"
@@ -102,11 +104,10 @@ private:
 
 };
 
-SplitToggle SetupSplitToggle(
+not_null<Ui::SettingsButton*> AddNotificationButton(
 		not_null<Ui::VerticalLayout*> container,
 		rpl::producer<QString> title,
 		const style::icon *icon,
-		bool checked,
 		rpl::producer<QString> details) {
 	const auto button = AddButtonWithIcon(
 		container,
@@ -147,6 +148,21 @@ SplitToggle SetupSplitToggle(
 			size.height() - padding.bottom() - label->height());
 	}, label->lifetime());
 
+	return button;
+}
+
+SplitToggle SetupSplitToggle(
+		not_null<Ui::VerticalLayout*> container,
+		rpl::producer<QString> title,
+		const style::icon *icon,
+		bool checked,
+		rpl::producer<QString> details) {
+	const auto button = AddNotificationButton(
+		container,
+		std::move(title),
+		icon,
+		std::move(details));
+	const auto &st = st::settingsNotificationType;
 	const auto toggle = Ui::CreateChild<Ui::SettingsButton>(
 		button.get(),
 		nullptr,
@@ -190,6 +206,14 @@ SplitToggle SetupSplitToggle(
 	}, toggle->lifetime());
 
 	return { button, toggle, checkView };
+}
+
+[[nodiscard]] bool MutedTemporarily(
+		const Data::PeerNotifySettings &settings) {
+	constexpr auto kForeverAfter = TimeId(365 * 86400);
+	const auto left = settings.muteUntil().value_or(0)
+		- base::unixtime::now();
+	return (left > 0) && (left < kForeverAfter);
 }
 
 [[nodiscard]] not_null<Ui::SettingsButton*> AddTypeButton(
@@ -245,6 +269,15 @@ SplitToggle SetupSplitToggle(
 	button->setClickedCallback([=] {
 		showOther(NotificationsType::Id(type));
 	});
+	NotificationsEnabledForTypeValue(
+		session,
+		type
+	) | rpl::on_next([=](bool enabled) {
+		checkView->setChecked(enabled, anim::type::normal);
+		checkView->setClock(
+			MutedTemporarily(settings->defaultSettings(type)));
+	}, toggleButton->lifetime());
+
 
 	const auto toggle = crl::guard(toggleButton, [=] {
 		const auto enabled = !checkView->checked();
@@ -1442,23 +1475,43 @@ void BuildSystemIntegrationAndAdvancedSection(SectionBuilder &builder) {
 		});
 	}
 
-	const auto &settings = Core::App().settings();
+	const auto popupChanges = [] {
+		return rpl::single(ChangeType::ViewParams) | rpl::then(
+			Core::App().notifications().settingsChanged()
+		) | rpl::filter([](ChangeType change) {
+			return change == ChangeType::ViewParams;
+		});
+	};
 	const auto native = nativeText ? builder.addButton({
 		.id = u"notifications/use-native"_q,
 		.title = std::move(nativeText),
 		.st = &st::settingsButtonNoIcon,
-		.toggled = rpl::single(settings.nativeNotifications()),
+		.toggled = popupChanges() | rpl::map([](ChangeType) {
+			return Core::App().notifications().useNativeNotifications();
+		}),
 		.keywords = { u"native"_q, u"system"_q, u"windows"_q },
 	}) : nullptr;
 
 	if (Core::App().notifications().nativeEnforced()) {
 		return;
 	}
+	const auto pixels = builder.addButton({
+		.id = u"notifications/pixels"_q,
+		.title = tr::lng_netgram_notification_pixels(),
+		.st = &st::settingsButtonNoIcon,
+		.toggled = popupChanges() | rpl::map([](ChangeType) {
+			return Core::App().settings().notificationPixels();
+		}),
+		.keywords = { u"privacy"_q, u"popup"_q, u"pixel"_q, u"hover"_q },
+	});
+	builder.addSkip();
+	builder.addDividerText(tr::lng_netgram_notification_pixels_about());
+	builder.addSkip();
 	if (!controller) {
 		return;
 	}
 
-	builder.add([native, controller](const WidgetContext &ctx) {
+	builder.add([native, pixels, controller](const WidgetContext &ctx) {
 		const auto container = ctx.container.get();
 		const auto advancedSlide = container->add(
 			object_ptr<Ui::SlideWrap<Ui::VerticalLayout>>(
@@ -1466,15 +1519,33 @@ void BuildSystemIntegrationAndAdvancedSection(SectionBuilder &builder) {
 				object_ptr<Ui::VerticalLayout>(container)));
 		const auto advancedWrap = advancedSlide->entity();
 
+		const auto apply = [] {
+			Core::App().saveSettingsDelayed();
+			Core::App().notifications().createManager();
+			Core::App().notifications().notifySettingsChanged(
+				ChangeType::ViewParams);
+		};
+		if (pixels) {
+			pixels->toggledChanges(
+			) | rpl::filter([](bool checked) {
+				return checked != Core::App().settings().notificationPixels();
+			}) | rpl::on_next([=](bool checked) {
+				// Remember the previous backend while custom popups are needed.
+				Core::App().settings().setNotificationPixels(checked);
+				apply();
+			}, pixels->lifetime());
+		}
 		if (native) {
 			native->toggledChanges(
 			) | rpl::filter([](bool checked) {
-				return (checked != Core::App().settings().nativeNotifications());
+				return checked
+					!= Core::App().notifications().useNativeNotifications();
 			}) | rpl::on_next([=](bool checked) {
+				if (checked) {
+					Core::App().settings().setNotificationPixels(false);
+				}
 				Core::App().settings().setNativeNotifications(checked);
-				Core::App().saveSettingsDelayed();
-				Core::App().notifications().createManager();
-				advancedSlide->toggle(!checked, anim::type::normal);
+				apply();
 			}, native->lifetime());
 		}
 
@@ -1598,15 +1669,17 @@ void BuildSystemIntegrationAndAdvancedSection(SectionBuilder &builder) {
 		}, countSlider->lifetime());
 		Ui::AddSkip(advancedWrap, st::settingsCheckboxesSkip);
 
-		if (Core::App().settings().nativeNotifications()) {
+		if (Core::App().notifications().useNativeNotifications()) {
 			advancedSlide->hide(anim::type::instant);
 		}
 
 		Core::App().notifications().settingsChanged(
 		) | rpl::on_next([=](ChangeType change) {
-			if (change == ChangeType::DesktopEnabled) {
-				const auto native = Core::App().settings().nativeNotifications();
-				advancedSlide->toggle(!native, anim::type::normal);
+			if (change == ChangeType::DesktopEnabled
+				|| change == ChangeType::ViewParams) {
+				advancedSlide->toggle(
+					!Core::App().notifications().useNativeNotifications(),
+					anim::type::normal);
 			}
 		}, advancedSlide->lifetime());
 

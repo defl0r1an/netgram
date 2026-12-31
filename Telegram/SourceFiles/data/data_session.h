@@ -16,12 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_location_manager.h"
 #include "ui/text/text_entity.h"
 #include "base/timer.h"
-#include "data/data_cloud_file.h"
-#include "data/data_groups.h"
 #include "data/data_location.h"
-#include "data/data_star_gift.h"
-#include "dialogs/dialogs_main_list.h"
-#include "storage/storage_databases.h"
 
 class Image;
 class HistoryItem;
@@ -974,6 +969,13 @@ public:
 		Folder *folder = nullptr);
 	[[nodiscard]] not_null<const Dialogs::MainList*> chatsList(
 		Folder *folder = nullptr) const;
+	[[nodiscard]] bool contactRemovalPending(not_null<UserData*> user) const;
+	void setContactRemovalPending(
+		const std::vector<not_null<UserData*>> &users,
+		bool pending);
+	[[nodiscard]] auto contactRemovalChanges() const
+		-> rpl::producer<std::vector<not_null<UserData*>>>;
+
 	[[nodiscard]] not_null<Dialogs::IndexedList*> contactsList();
 	[[nodiscard]] not_null<Dialogs::IndexedList*> contactsNoChatsList();
 
@@ -1309,6 +1311,9 @@ private:
 	rpl::event_stream<SentFromScheduled> _sentFromScheduled;
 
 	Dialogs::MainList _chatsList;
+	base::flat_set<not_null<UserData*>> _pendingContactRemovals;
+	rpl::event_stream<
+		std::vector<not_null<UserData*>>> _contactRemovalChanges;
 	Dialogs::IndexedList _contactsList;
 	Dialogs::IndexedList _contactsNoChatsList;
 	bool _dialogsUnreadOnTop = false;

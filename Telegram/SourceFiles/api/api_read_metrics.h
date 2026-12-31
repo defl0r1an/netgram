@@ -112,6 +112,7 @@ private:
 	base::Timer _timer;
 	base::Timer _ageTimer;
 	crl::time _floodUntil = 0;
+	rpl::lifetime _privacyLifetime;
 
 };
 

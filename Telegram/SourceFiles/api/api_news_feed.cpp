@@ -15,11 +15,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_histories.h"
 #include "data/data_peer_values.h"
 #include "data/data_session.h"
+#include "data/data_user.h"
 #include "dialogs/dialogs_news_section.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "main/main_app_config.h"
 #include "main/main_session.h"
+#include "netgram/chat_privacy.h"
 #include "window/window_separate_id.h"
 #include "window/window_session_controller.h"
 
@@ -27,6 +29,7 @@ namespace Api {
 namespace {
 
 constexpr auto kAddedFeedFilterId = 0;
+constexpr auto kNewPostsDelay = int64(600);
 constexpr auto kReadRetryDelay = crl::time(5000);
 constexpr auto kReadRetryDelayMax = crl::time(600'000);
 constexpr auto kRefreshPeersPerRequest = 100;
@@ -239,7 +242,7 @@ bool NewsAvailable(not_null<Main::Session*> session) {
 		u"news_feed"_q,
 		u"enabled"_q);
 	return (value == u"premium"_q)
-		? session->premium()
+		? bool(session->user()->flags() & UserDataFlag::Premium)
 		: (value != u"disabled"_q);
 }
 
@@ -247,7 +250,7 @@ rpl::producer<bool> NewsAvailableValue(not_null<Main::Session*> session) {
 	const auto weak = base::make_weak(session);
 	return rpl::merge(
 		session->appConfig().value(),
-		Data::AmPremiumValue(session) | rpl::to_empty
+		Data::PeerPremiumValue(session->user()) | rpl::to_empty
 	) | rpl::take_while([=] {
 		return weak != nullptr;
 	}) | rpl::map([=] {
@@ -303,11 +306,11 @@ NewsFeed::NewsFeed(
 	Expects(query.isEmpty() || type == NewsFeedType::ForYou);
 }
 
-void NewsFeed::requestNext(int limit) {
-	if (_requestId || _full) {
+void NewsFeed::requestNext(int limit, bool refresh) {
+	if (_requestId || (_full && !refresh)) {
 		return;
 	} else if (_type == NewsFeedType::ForYou) {
-		requestForYou(limit);
+		requestForYou(limit, refresh);
 		return;
 	}
 	using Flag = MTPfeed_getFeed::Flag;
@@ -336,42 +339,52 @@ void NewsFeed::requestNext(int limit) {
 	}).send();
 }
 
-void NewsFeed::requestForYou(int limit) {
+void NewsFeed::requestForYou(int limit, bool refresh) {
+	if (_query.isEmpty() && (refresh || _delivered.empty())) {
+		_requestedAt = QDateTime::currentSecsSinceEpoch();
+	}
 	using Flag = MTPfeed_getForYou::Flag;
 	_requestId = _api.request(MTPfeed_GetForYou(
-		MTP_flags(_query.isEmpty() ? Flag() : Flag::f_query),
+		MTP_flags((_query.isEmpty() ? Flag() : Flag::f_query)
+			| (refresh ? Flag::f_refresh : Flag())),
 		MTP_string(_query),
 		MTP_int(limit)
 	)).done([=](const MTPfeed_ForYouFeed &result) {
-		_requestId = 0;
-		applyForYou(result.data());
+		applyForYou(result.data(), refresh);
 	}).fail([=](const MTP::Error &error) {
 		_requestId = 0;
-		CloseNewsOnError(_session, error);
+		if (!CloseNewsOnError(_session, error) && refresh) {
+			_pages.fire(NewsFeedPage{ .refresh = true });
+		}
 	}).send();
 }
 
+void NewsFeed::resumeAfterPrepend() {
+	_full = false;
+}
+
 void NewsFeed::requestAds(Fn<void(Data::SponsoredForNews&&)> done) {
-	if (_adsRequestId || _adsFinished || !_query.isEmpty()) {
+	if (_adsRequestId || !_query.isEmpty()) {
 		return;
 	}
 	using Flag = MTPfeed_getSponsoredMessages::Flag;
 	_adsRequestId = _api.request(MTPfeed_GetSponsoredMessages(
 		MTP_flags((_type == NewsFeedType::ForYou) ? Flag::f_for_you : Flag())
 	)).done([=](const MTPmessages_SponsoredMessages &result) {
-		_adsRequestId = 0;
 		auto batch = _session->sponsoredMessages().parseForNews(result);
-		if (batch.list.empty()) {
-			_adsFinished = true;
-		}
+		_adsRequestId = 0;
 		done(std::move(batch));
 	}).fail([=](const MTP::Error &error) {
 		_adsRequestId = 0;
-		_adsFinished = true;
-		if (!CloseNewsOnError(_session, error)) {
-			done(Data::SponsoredForNews());
-		}
+		CloseNewsOnError(_session, error);
+		done(Data::SponsoredForNews());
 	}).handleAllErrors().send();
+}
+
+bool NewsFeed::newDue() const {
+	const auto now = QDateTime::currentSecsSinceEpoch();
+	return !_requestId
+		&& (now < _requestedAt || now - _requestedAt >= kNewPostsDelay);
 }
 
 bool NewsFeed::loading() const {
@@ -425,13 +438,16 @@ void NewsFeed::applyPage(const MTPDfeed_feedMessages &data) {
 	_pages.fire(std::move(page));
 }
 
-void NewsFeed::applyForYou(const MTPDfeed_forYouFeed &data) {
+void NewsFeed::applyForYou(const MTPDfeed_forYouFeed &data, bool refresh) {
 	const auto owner = &_session->data();
 	owner->processUsers(data.vusers());
 	owner->processChats(data.vchats());
 
 	const auto &items = data.vitems().v;
-	auto page = NewsFeedPage{ .units = int(items.size()) };
+	auto page = NewsFeedPage{
+		.units = int(items.size()),
+		.refresh = refresh,
+	};
 	auto loaded = HistoryItemsList();
 	page.ids.reserve(items.size());
 	page.ranks.reserve(items.size());
@@ -476,12 +492,14 @@ void NewsFeed::applyForYou(const MTPDfeed_forYouFeed &data) {
 		});
 	}
 	// A search portion without a new post ends that search.
-	if (items.isEmpty() || (!_query.isEmpty() && page.ids.empty())) {
+	if (!refresh
+		&& (items.isEmpty() || (!_query.isEmpty() && page.ids.empty()))) {
 		_full = true;
 	}
 	_session->api().newsReadMark().notifyExistingPostsLoaded(
 		std::move(loaded));
 	page.advanced = !page.ids.empty();
+	_requestId = 0;
 	_pages.fire(std::move(page));
 }
 
@@ -489,6 +507,24 @@ NewsReadMark::NewsReadMark(not_null<ApiWrap*> api)
 : _session(&api->session())
 , _api(&api->instance())
 , _retryTimer([=] { send(); }) {
+	Netgram::Privacy::ReadPolicyChanges(_session) | rpl::on_next([=] {
+		const auto was = readTill();
+		if (_pending.till && !maySend(_pending.till, _pending.channels)) {
+			dropPending();
+		}
+		if (_sent.till && !maySend(_sent.till, _sent.channels)) {
+			_api.request(base::take(_requestId)).cancel();
+			_sent = Read();
+			// A later pending cursor was calculated from this canceled one.
+			dropPending();
+		}
+		if (was != readTill()) {
+			_readTillChanges.fire_copy(readTill());
+		}
+		if (_pending.till) {
+			send();
+		}
+	}, _privacyLifetime);
 }
 
 Data::MessagePosition NewsReadMark::issuedTill() const {
@@ -524,13 +560,25 @@ void NewsReadMark::apply(const MTPDupdateReadFeed &data) {
 	}
 }
 
+bool NewsReadMark::maySend(
+		Data::MessagePosition till,
+		const base::flat_set<PeerId> &channels) const {
+	// The protocol advances one cursor for the whole feed. Never jump
+	// across a protected channel to acknowledge a later, permitted one.
+	return channels.contains(till.fullId.peer)
+		&& ranges::all_of(channels, [&](PeerId id) {
+			return Netgram::Privacy::SendRead(_session, id);
+		});
+}
+
 void NewsReadMark::read(
 		Data::MessagePosition till,
 		const base::flat_set<PeerId> &channels) {
 	if (!till.fullId.peer
 		|| !IsServerMsgId(till.fullId.msg)
 		|| till.date <= 0
-		|| !NewsFeedBefore(issuedTill(), till)) {
+		|| !NewsFeedBefore(issuedTill(), till)
+		|| !maySend(till, channels)) {
 		dropPending();
 		return;
 	}
@@ -570,7 +618,8 @@ void NewsReadMark::applyMark(Data::MessagePosition mark) {
 void NewsReadMark::send() {
 	if (_requestId) {
 		return;
-	} else if (!NewsFeedBefore(_mark, _pending.till)) {
+	} else if (!NewsFeedBefore(_mark, _pending.till)
+		|| !maySend(_pending.till, _pending.channels)) {
 		dropPending();
 		return;
 	} else if (_retryTimer.isActive() || _refreshesLeft > 0) {
