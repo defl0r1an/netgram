@@ -122,6 +122,9 @@ def main():
 			mtpc_agent_connect,
 			mtpc_agent_setModel,
 			mtpc_fragment_assignUsername,
+			mtpc_account_confirmSimBind,
+			mtpc_account_reportSimState,
+			mtpc_feed_readFeed,
 			mtpc_account_confirmSimBindNative,
 			mtpc_messages_reportReadMetrics,
 			mtpc_messages_reportFeedEvents,
@@ -130,7 +133,11 @@ def main():
 			return false;
 		}
 	}
+	const auto offline = mtpBuffer{ mtpPrime(mtpc_account_updateStatus),
+		mtpPrime(mtpc_boolTrue) };
 	return counted == allowRead && ActivityRequestAllowed(session, views)
+		&& ActivityRequestAllowed(session, offline)
+		&& !ActivityRequestAllowed(session, offline.mid(0, 1))
 		&& !ActivityRequestAllowed(session, views.mid(0, 9))
 		&& ActivityRequestAllowed(session, typing) != allowRead
 		&& ActivityRequestAllowed(session, read) == allowRead

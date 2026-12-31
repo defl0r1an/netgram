@@ -837,6 +837,18 @@ void BuildSystemIntegrationSection(SectionBuilder &builder) {
 		}
 	}
 
+	builder.addButton({
+		.id = u"advanced/revoke_local_automation"_q,
+		.title = tr::lng_netgram_automation_revoke(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] {
+			settings->setLocalAutomationEnabled(false);
+			Core::App().saveSettings();
+		},
+		.keywords = { u"automation"_q, u"cli"_q },
+		.shown = settings->localAutomationEnabledValue(),
+	});
+
 	builder.addSkip();
 }
 
@@ -1114,7 +1126,6 @@ void BuildAccountArchiveSection(SectionBuilder &builder) {
 
 void ShowDownloadProgress(
 		not_null<rpl::event_stream<QString>*> texts,
-		not_null<rpl::event_stream<bool>*> downloading,
 		int64 ready,
 		int64 total,
 		bool preferPercent) {
@@ -1140,39 +1151,52 @@ void ShowDownloadProgress(
 		tr::now,
 		lt_progress,
 		formatted));
-	downloading->fire(true);
 }
 
-void SetDefaultStatus(
-		const Core::UpdateChecker &checker,
-		not_null<rpl::event_stream<QString>*> texts,
-		not_null<rpl::event_stream<bool>*> downloading,
-		not_null<Ui::SettingsButton*> update,
-		const QString &version) {
-	using State = Core::UpdateChecker::State;
-	const auto state = checker.state();
-	switch (state) {
-	case State::Download:
-		ShowDownloadProgress(
-			texts,
-			downloading,
-			checker.already(),
-			checker.size(),
-			checker.percent());
-		break;
-	case State::Ready:
-		texts->fire(tr::lng_settings_update_ready(tr::now));
-		update->show();
-		break;
-	default:
-		texts->fire_copy(version);
-		break;
+[[nodiscard]] bool UpdateInProgress(Core::UpdateChecker::Phase phase) {
+	using Phase = Core::UpdateChecker::Phase;
+	return phase == Phase::Loading || phase == Phase::Unpacking;
+}
+
+void ToggleAutoUpdate(bool enabled) {
+	using Phase = Core::UpdateChecker::Phase;
+	if (enabled == cAutoUpdate()) {
+		return;
+	}
+	cSetAutoUpdate(enabled);
+	Local::writeSettings();
+	Core::UpdateChecker checker;
+	const auto phase = checker.status().phase;
+	if (enabled) {
+		checker.start();
+	} else if (phase != Phase::Ready && phase != Phase::Unpacking) {
+		// Once unpacking starts, keep its result available for installation.
+		checker.stop();
+	}
+}
+
+void InstallReadyUpdate() {
+	if (Core::UpdaterDisabled()) {
+		return;
+	}
+	Core::UpdateChecker checker;
+	if (checker.status().phase != Core::UpdateChecker::Phase::Ready) {
+		return;
+	}
+	if (Core::checkReadyUpdate()) {
+		Core::Restart();
+	} else {
+		checker.stop();
+		if (const auto active = Core::App().activePrimaryWindow()) {
+			active->showToast(tr::lng_netgram_check_failed(tr::now));
+		}
 	}
 }
 
 // netgram: the "Check for updates" button always answers (tester report 2026-12-17: "I press it and nothing
 // happens"): besides the status line under the toggle, a toast says what the check found.
 void ManualUpdateCheck(base::weak_ptr<Window::SessionController> weak) {
+	using Phase = Core::UpdateChecker::Phase;
 	Core::UpdateChecker checker;
 	const auto toast = [=](const QString &text) {
 		if (const auto strong = weak.get()) {
@@ -1181,32 +1205,36 @@ void ManualUpdateCheck(base::weak_ptr<Window::SessionController> weak) {
 			active->showToast(text);
 		}
 	};
-	if (checker.state() == Core::UpdateChecker::State::Download
-		|| checker.status().phase == Core::UpdateChecker::Phase::Unpacking) {
+	const auto phase = checker.status().phase;
+	if (UpdateInProgress(phase)) {
 		toast(tr::lng_netgram_check_loading(tr::now));
 		return;
-	} else if (checker.state() == Core::UpdateChecker::State::Ready) {
+	} else if (phase == Phase::Ready) {
 		toast(tr::lng_netgram_check_ready(tr::now));
 		return;
 	}
 	static auto lifetime = rpl::lifetime();
 	lifetime.destroy();
-	rpl::merge(
-		checker.isLatest() | rpl::map([] { return 0; }),
-		checker.failed() | rpl::map([] { return 1; }),
-		checker.progress() | rpl::map([](auto&&) { return 2; })
-	) | rpl::take(1) | rpl::on_next([=](int result) {
-		toast((result == 0)
+	if (!checker.checkNow(Core::UpdateChecker::Origin::Manual)) {
+		toast(tr::lng_netgram_check_failed(tr::now));
+		return;
+	}
+	toast(tr::lng_netgram_check_checking(tr::now));
+	checker.statusValue(
+	) | rpl::filter([](const Core::UpdateChecker::Status &status) {
+		return status.phase != Phase::Checking;
+	}) | rpl::take(1) | rpl::on_next([=](const auto &status) {
+		if (status.phase == Phase::Waiting) {
+			return;
+		}
+		toast((status.phase == Phase::Latest)
 			? tr::lng_netgram_check_latest(tr::now)
-			: (result == 1)
+			: (status.phase == Phase::Failed)
 			? tr::lng_netgram_check_failed(tr::now)
+			: (status.phase == Phase::Ready)
+			? tr::lng_netgram_check_ready(tr::now)
 			: tr::lng_netgram_check_found(tr::now));
 	}, lifetime);
-	toast(tr::lng_netgram_check_checking(tr::now));
-	if (!checker.checkNow(Core::UpdateChecker::Origin::Manual)) {
-		lifetime.destroy();
-		toast(tr::lng_netgram_check_failed(tr::now));
-	}
 }
 
 void SubscribeToUpdateChecker(
@@ -1214,36 +1242,42 @@ void SubscribeToUpdateChecker(
 		not_null<Ui::SlideWrap<Ui::VerticalLayout>*> options,
 		not_null<rpl::event_stream<QString>*> texts,
 		not_null<rpl::event_stream<bool>*> downloading,
-		not_null<Ui::SettingsButton*> update) {
-	checker.checking() | rpl::on_next([=] {
-		options->setAttribute(Qt::WA_TransparentForMouseEvents);
-		texts->fire(tr::lng_settings_update_checking(tr::now));
-		downloading->fire(false);
-	}, options->lifetime());
-	checker.isLatest() | rpl::on_next([=] {
-		options->setAttribute(Qt::WA_TransparentForMouseEvents, false);
-		texts->fire(tr::lng_settings_latest_installed(tr::now));
-		downloading->fire(false);
-	}, options->lifetime());
-	checker.progress(
-	) | rpl::on_next([=](Core::UpdateChecker::Progress progress) {
-		ShowDownloadProgress(
-			texts,
-			downloading,
-			progress.already,
-			progress.size,
-			progress.percent);
-	}, options->lifetime());
-	checker.failed() | rpl::on_next([=] {
-		options->setAttribute(Qt::WA_TransparentForMouseEvents, false);
-		texts->fire(tr::lng_settings_update_fail(tr::now));
-		downloading->fire(false);
-	}, options->lifetime());
-	checker.ready() | rpl::on_next([=] {
-		options->setAttribute(Qt::WA_TransparentForMouseEvents, false);
-		texts->fire(tr::lng_settings_update_ready(tr::now));
-		update->show();
-		downloading->fire(false);
+		not_null<Ui::SettingsButton*> update,
+		const QString &version) {
+	using Phase = Core::UpdateChecker::Phase;
+	checker.statusValue(
+	) | rpl::on_next([=](const Core::UpdateChecker::Status &status) {
+		const auto phase = status.phase;
+		options->setAttribute(
+			Qt::WA_TransparentForMouseEvents,
+			phase == Phase::Checking || UpdateInProgress(phase));
+		update->setVisible(phase == Phase::Ready);
+		downloading->fire(UpdateInProgress(phase));
+		switch (phase) {
+		case Phase::Waiting:
+			texts->fire_copy(version);
+			break;
+		case Phase::Checking:
+		case Phase::Unpacking:
+			texts->fire(tr::lng_settings_update_checking(tr::now));
+			break;
+		case Phase::Loading:
+			ShowDownloadProgress(
+				texts,
+				status.progress.already,
+				status.progress.size,
+				status.progress.percent);
+			break;
+		case Phase::Ready:
+			texts->fire(tr::lng_settings_update_ready(tr::now));
+			break;
+		case Phase::Latest:
+			texts->fire(tr::lng_settings_latest_installed(tr::now));
+			break;
+		case Phase::Failed:
+			texts->fire(tr::lng_settings_update_fail(tr::now));
+			break;
+		}
 	}, options->lifetime());
 }
 
@@ -1306,7 +1340,7 @@ void BuildUpdateSection(SectionBuilder &builder, bool atTop) {
 		optionsShown = rpl::combine(
 			toggle->toggledValue(),
 			downloading->events_starting_with(
-				checker.state() == Core::UpdateChecker::State::Download)
+				UpdateInProgress(checker.status().phase))
 		) | rpl::map([](bool, bool downloading) {
 			return !downloading;
 		});
@@ -1343,30 +1377,13 @@ void BuildUpdateSection(SectionBuilder &builder, bool atTop) {
 		}, update->lifetime());
 
 		toggle->toggledValue(
-		) | rpl::filter([](bool toggled) {
-			return (toggled != cAutoUpdate());
-		}) | rpl::on_next([=](bool toggled) {
-			cSetAutoUpdate(toggled);
-			Local::writeSettings();
-			Core::UpdateChecker checker;
-			if (cAutoUpdate()) {
-				checker.start();
-			} else {
-				checker.stop();
-				SetDefaultStatus(checker, texts, downloading, update, version);
-			}
-		}, toggle->lifetime());
+		) | rpl::on_next(ToggleAutoUpdate, toggle->lifetime());
 
 		Core::UpdateChecker checker;
-		SubscribeToUpdateChecker(checker, options, texts, downloading, update);
-		SetDefaultStatus(checker, texts, downloading, update, version);
+		SubscribeToUpdateChecker(
+			checker, options, texts, downloading, update, version);
 
-		update->setClickedCallback([] {
-			if (!Core::UpdaterDisabled()) {
-				Core::checkReadyUpdate();
-			}
-			Core::Restart();
-		});
+		update->setClickedCallback(InstallReadyUpdate);
 	}
 
 	builder.addSkip();
@@ -1605,42 +1622,24 @@ void SetupUpdate(not_null<Ui::VerticalLayout*> container) {
 
 	toggle->toggleOn(rpl::single(cAutoUpdate()));
 	toggle->toggledValue(
-	) | rpl::filter([](bool toggled) {
-		return (toggled != cAutoUpdate());
-	}) | rpl::on_next([=](bool toggled) {
-		cSetAutoUpdate(toggled);
-
-		Local::writeSettings();
-		Core::UpdateChecker checker;
-		if (cAutoUpdate()) {
-			checker.start();
-		} else {
-			checker.stop();
-			SetDefaultStatus(checker, texts, downloading, update, version);
-		}
-	}, toggle->lifetime());
+	) | rpl::on_next(ToggleAutoUpdate, toggle->lifetime());
 
 	Core::UpdateChecker checker;
 	options->toggleOn(rpl::combine(
 		toggle->toggledValue(),
 		downloading->events_starting_with(
-			checker.state() == Core::UpdateChecker::State::Download)
+			UpdateInProgress(checker.status().phase))
 	) | rpl::map([](bool, bool downloading) {
 		return !downloading;
 	}));
 
-	SubscribeToUpdateChecker(checker, options, texts, downloading, update);
-	SetDefaultStatus(checker, texts, downloading, update, version);
+	SubscribeToUpdateChecker(
+		checker, options, texts, downloading, update, version);
 
 	check->addClickHandler([] {
 		ManualUpdateCheck(base::weak_ptr<Window::SessionController>());
 	});
-	update->addClickHandler([] {
-		if (!Core::UpdaterDisabled()) {
-			Core::checkReadyUpdate();
-		}
-		Core::Restart();
-	});
+	update->addClickHandler(InstallReadyUpdate);
 }
 
 void SetupWindowTitleContent(

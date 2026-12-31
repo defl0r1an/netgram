@@ -1,0 +1,69 @@
+name: Проверка установки Windows.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+        description: 'Номер успешной основной сборки Windows в main'
+      previous_setup_sha256:
+        required: true
+        description: 'Проверенная SHA256 установщика из последнего стабильного выпуска'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  installation:
+    runs-on: windows-latest
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: Telegram/SourceFiles/tests
+          persist-credentials: false
+
+      - name: Сверить сборку и получить прежний установщик.
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          PREVIOUS_SHA256: ${{ inputs.previous_setup_sha256 }}
+        run: |
+          if ($env:RUN_ID -notmatch '^\d+$' -or $env:PREVIOUS_SHA256 -notmatch '^[a-f0-9]{64}$') { throw 'Неверные параметры' }
+          $source = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID" | ConvertFrom-Json
+          if ($source.path -ne '.github/workflows/win.yml' -or $source.head_sha -ne $env:GITHUB_SHA -or
+              $source.event -ne 'push' -or $source.head_branch -ne 'main' -or $source.conclusion -ne 'success') {
+            throw 'Нужна успешная сборка текущего коммита main'
+          }
+          $old = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" | ConvertFrom-Json
+          if ($old.draft -or $old.prerelease -or $old.tag_name -notmatch '^v\d+\.\d+\.\d+$') { throw 'Не найден стабильный выпуск' }
+          $tag = $old.tag_name
+          $file = "netgram-$($tag.Substring(1))-win64-setup.exe"
+          $asset = @($old.assets | Where-Object { $_.name -eq $file })
+          if ($asset.Count -ne 1 -or $asset[0].digest -ne "sha256:$env:PREVIOUS_SHA256") { throw 'Контрольная сумма прежнего выпуска не совпала' }
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern $file --dir previous
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath "previous/$file" -Algorithm SHA256).Hash -ne $env:PREVIOUS_SHA256) {
+            throw 'Ошибка загрузки установщика'
+          }
+          Write-Output "Проверен $tag, сборка $env:RUN_ID, коммит $env:GITHUB_SHA"
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: netgram-win64-${{ github.sha }}
+          path: candidate
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: netgram-release-${{ github.sha }}
+          path: packages
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Проверить чистую установку и обновление двух копий.
+        shell: pwsh
+        run: python -I -B -X utf8 Telegram/SourceFiles/tests/verify_windows_candidate.py

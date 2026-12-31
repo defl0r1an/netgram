@@ -97,13 +97,16 @@ using Channels = Api::ChatParticipants::Peers;
 	});
 }
 
-[[nodiscard]] ClickHandlerPtr MakeOpenLink(not_null<ChannelData*> channel) {
+[[nodiscard]] ClickHandlerPtr MakeOpenLink(
+		not_null<ChannelData*> channel,
+		PeerId contextPeer) {
 	const auto open = channel->openLink();
 	return std::make_shared<LambdaClickHandler>([=](ClickContext context) {
 		channel->session().api().feedEvents().add({
 			.peer = channel,
 			.action = Api::FeedAction::OpenChannel,
 			.tag = { .surface = Api::EventSurface::ChannelRec },
+			.contextPeer = contextPeer,
 		});
 		open->onClick(context);
 	});
@@ -588,7 +591,7 @@ QSize SimilarChannels::countOptimalSize() {
 		auto &last = _channels.back();
 		last.link = moreCounter
 			? MakeViewAllLink(parent()->history()->peer->asChannel(), true)
-			: MakeOpenLink(channel);
+			: MakeOpenLink(channel, parent()->history()->peer->id);
 
 		const auto counter = moreCounter
 			? moreCounter

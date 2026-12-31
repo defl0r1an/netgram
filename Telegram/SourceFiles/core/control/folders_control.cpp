@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "apiwrap.h"
 #include "core/application.h"
+#include "core/control/external_control.h"
 #include "data/data_chat_filters.h"
 #include "data/data_peer.h"
 #include "data/data_premium_limits.h"
@@ -216,7 +217,7 @@ void Save(const std::shared_ptr<Batch> &batch) {
 	};
 	if (reorder && batch->plan.order.empty()) {
 		return finish({});
-	} else if (!batch->context || App().passcodeLocked()) {
+	} else if (!batch->context || !LocalAutomationAllowed()) {
 		return finish(u"INTERRUPTED"_q);
 	}
 	const auto step = reorder
@@ -405,7 +406,7 @@ void Process(
 	const auto finish = [&](QString error = {}) {
 		batch->reply(Response(batch->plan.result, error));
 	};
-	if (!batch->context || App().passcodeLocked()) {
+	if (!batch->context || !LocalAutomationAllowed()) {
 		return finish(u"INTERRUPTED"_q);
 	}
 	auto buffer = mtpBuffer();
@@ -484,7 +485,7 @@ QByteArray HandleFoldersControl(
 		const QString &command,
 		not_null<QObject*> context,
 		Fn<void(QByteArray)> reply) {
-	if (App().passcodeLocked() || !App().domain().started()) {
+	if (!LocalAutomationAllowed() || !App().domain().started()) {
 		return Response({}, u"ACCOUNT_UNAVAILABLE"_q);
 	}
 	const auto verb = command.section(':', 0, 0);
@@ -558,7 +559,11 @@ QByteArray HandleFoldersControl(
 		Batch{
 			.session = session,
 			.context = context.get(),
-			.reply = std::move(reply),
+			.reply = [reply = std::move(reply)](QByteArray data) {
+				reply(LocalAutomationAllowed()
+					? std::move(data)
+					: Response({}, u"INTERRUPTED"_q));
+			},
 			.plan = { .result = result },
 		});
 	if (writing) {

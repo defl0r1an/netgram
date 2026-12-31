@@ -5673,6 +5673,21 @@ public:
 	}
 
 private:
+	void leaveEventHook(QEvent *e) override {
+		if (isDown()) {
+			setOver(false, StateChangeSource::ByHover);
+		}
+		Ui::AbstractButton::leaveEventHook(e);
+	}
+
+	void onStateChanged(State was, StateChangeSource source) override {
+		Ui::AbstractButton::onStateChanged(was, source);
+		_view.setPressed(isDown()
+			&& !isDisabled()
+			&& (source == StateChangeSource::ByPress
+				|| (source == StateChangeSource::ByHover && isOver())));
+	}
+
 	void paintEvent(QPaintEvent *e) override {
 		auto p = QPainter(this);
 		_view.paint(p, Px(4), Px(4), width());

@@ -53,6 +53,55 @@ def test_proxy_checks_keep_their_own_transport():
     assert "base::take(_timeDoneCallback)();" in source("mtproto/config/special_config_request.cpp")
 
 
+def test_channel_recommendations_obey_both_privacy_rules():
+    view = source("history/view/media/history_view_similar_channels.cpp")
+    assert "MakeOpenLink(channel, parent()->history()->peer->id)" in view
+    assert ".contextPeer = contextPeer," in view
+    assert "open->onClick(context);" in view
+    api = source("api/api_feed_events.cpp")
+    assert "Netgram::Privacy::SendRead(event.peer)" in api and "event.contextPeer)" in api
+
+
+def test_local_control_requires_consent_and_can_be_revoked():
+    core = source("core/core_settings.cpp")
+    assert 'kAutomationPref = "automation.enabled"_cs' in core
+    assert "readPref<bool>(kAutomationPref, false)" in core
+    assert "_localAutomationEnabled = false;" in core.split("void Settings::resetOnLastLogout()")[1]
+    ctl = source("core/control/external_control.cpp")
+    prompt = ctl.split("void RequestEnableAutomation()")[1].split("show->show(Box(first));")[0]
+    assert prompt.count("FillAutomationConfirmBox(") == 2
+    assert prompt.count("!Core::App().passcodeLocked()") == 2
+    assert "show->showBox(Box(second))" in prompt
+    assert ctl.count("setLocalAutomationEnabled(true)") == 1
+    assert "tr::lng_netgram_automation_confirm(tr::now)" in prompt
+    assert "tr::lng_netgram_automation_request(tr::now)" in prompt
+    assert "Telegram" not in ctl.split("namespace Core {", 1)[1]
+    handle = ctl.split("QByteArray HandleExternalControl(")[1]
+    assert handle.index("App().passcodeLocked()") < handle.index("RequestEnableAutomation()")
+    assert handle.index("!LocalAutomationAllowed()") < handle.index('command == u"ping"')
+    assert "setLocalAutomationEnabled(false)" in handle
+    assert "App().passcodeLockValue()" in ctl and "localAutomationEnabledValue()" in ctl
+    assert "results.empty() || !LocalAutomationAllowed()" in ctl
+    folders = source("core/control/folders_control.cpp")
+    assert folders.count("!batch->context || !LocalAutomationAllowed()") == 2
+    assert "reply(LocalAutomationAllowed()" in folders
+    advanced = source("settings/sections/settings_advanced.cpp")
+    revoke = advanced.split('u"advanced/revoke_local_automation"_q')[1].split("builder.addSkip();")[0]
+    assert "settings->setLocalAutomationEnabled(false);" in revoke
+    assert "Core::App().saveSettings();" in revoke
+    assert ".shown = settings->localAutomationEnabledValue()" in revoke
+    assert "setLocalAutomationEnabled(true)" not in advanced
+
+
+def test_protected_install_cannot_switch_to_another_update_channel():
+    updater = source("core/update_checker.cpp").split("bool VerifyKeptUpdate(")[1].split("}")[0]
+    assert "mode == Platform::UpdateInstallMode::Writable" in updater
+    assert "UnpackUpdateV1(QString(), content, true)" in updater
+    win = source("platform/win/launcher_win.cpp").split("std::optional<int> RunCliCommand(")[1]
+    assert "std::holds_alternative<InstallUpdate>(request)" in win
+    assert "Core::Cli::PrintFailure(" in win and "RunUpdateInstaller(" not in win
+
+
 def test_preflight_is_injectable_without_changing_production_sources():
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)

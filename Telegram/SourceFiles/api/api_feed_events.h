@@ -72,7 +72,7 @@ public:
 		const FeedEvent &event,
 		rpl::producer<std::optional<crl::time>> duration);
 
-	// Kept on disk and sent at the next start, unless released or dropped.
+	// Only explicit ratings survive a restart. Visits stay in this session.
 	[[nodiscard]] uint64 hold(const FeedEvent &event);
 	void release(uint64 id);
 	void drop(uint64 id);
@@ -85,7 +85,7 @@ private:
 	void push(MTPInputFeedEvent &&event);
 	void sendRating(const MTPInputFeedEvent &event);
 	void discardPassiveEvents();
-	bool prune();
+	void prune();
 	void send();
 	void resend();
 	void refused(const MTP::Error &error);

@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/update_checker.h"
+#include "lang/lang_keys.h"
 #include "main/main_account.h"
 #include "main/main_domain.h"
 #include "mtproto/instance/mtp_instance.h"
@@ -47,6 +48,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Core {
 
+bool LocalAutomationAllowed() {
+	return IsAppLaunched()
+		&& !App().passcodeLocked()
+		&& App().settings().localAutomationEnabled();
+}
+
 bool HasThemeExtension(const QString &path) {
 	return path.endsWith(u".tdesktop-theme"_q, Qt::CaseInsensitive)
 		|| path.endsWith(u".tdesktop-palette"_q, Qt::CaseInsensitive);
@@ -57,7 +64,6 @@ namespace {
 constexpr auto kParallelChecks = 4;
 constexpr auto kProbeTimeout = crl::time(5000);
 constexpr auto kWebProbeTimeout = crl::time(12000);
-constexpr auto kAutomationKey = std::string_view("automation.enabled");
 constexpr auto kUndoDuration = crl::time(8000);
 
 struct WindowEntry {
@@ -65,15 +71,11 @@ struct WindowEntry {
 	QWidget *window = nullptr;
 };
 
-[[nodiscard]] bool AutomationEnabled() {
-	return Core::App().settings().readPref<bool>(kAutomationKey, false);
-}
-
 void FillAutomationConfirmBox(
 		not_null<Ui::GenericBox*> box,
 		const QString &text,
 		Fn<void()> enable) {
-	box->setTitle(rpl::single(u"Local automation"_q));
+	box->setTitle(tr::lng_netgram_automation_title());
 	box->addRow(object_ptr<Ui::FlatLabel>(
 		box,
 		rpl::single(text),
@@ -87,9 +89,9 @@ void FillAutomationConfirmBox(
 		Fn<void()> callback;
 	};
 	auto entries = std::vector<Entry>{
-		{ u"Enable"_q, enable },
-		{ u"Cancel"_q, cancel },
-		{ u"Not sure"_q, cancel },
+		{ tr::lng_netgram_automation_enable(tr::now), enable },
+		{ tr::lng_cancel(tr::now), cancel },
+		{ tr::lng_netgram_automation_unsure(tr::now), cancel },
 	};
 	for (auto i = int(entries.size()) - 1; i > 0; --i) {
 		std::swap(entries[i], entries[base::RandomIndex(i + 1)]);
@@ -119,13 +121,11 @@ void RequestEnableAutomation() {
 		current = box.get();
 		FillAutomationConfirmBox(
 			box,
-			u"Just to be sure — confirm once more to enable local "
-			u"automation."_q,
+			tr::lng_netgram_automation_confirm(tr::now),
 			[=] {
 				if (!Core::App().passcodeLocked()) {
-					Core::App().settings().writePref<bool>(
-						kAutomationKey,
-						true);
+					Core::App().settings().setLocalAutomationEnabled(true);
+					Core::App().saveSettings();
 				}
 				box->closeBox();
 			});
@@ -134,13 +134,7 @@ void RequestEnableAutomation() {
 		current = box.get();
 		FillAutomationConfirmBox(
 			box,
-			u"An external program is trying to control "
-			u"Telegram Desktop over the local socket — read open "
-			u"windows and activate them, change the proxy and theme, "
-			u"turn notifications on or off, lock the app, read chat IDs "
-			u"and edit synced chat folders.\n\n"
-			u"Enable local automation? While it is on, anything running "
-			u"under your user account can control the app."_q,
+			tr::lng_netgram_automation_request(tr::now),
 			[=] {
 				box->closeBox();
 				if (!Core::App().passcodeLocked()) {
@@ -364,7 +358,7 @@ using CheckState = ProxyCheckResult::State;
 		std::optional<int> index,
 		const std::vector<MTP::ProxyData> &proxies,
 		const std::vector<ProxyCheckResult> &results) {
-	if (results.empty() || !IsAppLaunched() || !AutomationEnabled()) {
+	if (results.empty() || !LocalAutomationAllowed()) {
 		return Error(u"proxy check cancelled"_q);
 	}
 	const auto &list = App().settings().proxy().list();
@@ -466,6 +460,7 @@ private:
 	std::vector<MTP::ProxyData> _proxies;
 	std::vector<ProxyCheckResult> _results;
 	std::array<rpl::lifetime, kParallelChecks> _active;
+	rpl::lifetime _permissionLifetime;
 	base::Timer _deadline{ [=] { finish(); } };
 	int _next = 0;
 	int _finished = 0;
@@ -490,6 +485,14 @@ ProxyChecks::ProxyChecks(
 			_results.clear();
 			finish();
 		});
+	rpl::combine(
+		App().passcodeLockValue(),
+		App().settings().localAutomationEnabledValue()
+	) | rpl::on_next([=](bool locked, bool enabled) {
+		if (locked || !enabled) {
+			finish();
+		}
+	}, _permissionLifetime);
 	_deadline.callOnce(kProxyCheckDeadline);
 	for (auto &slot : _active) {
 		startNext(slot);
@@ -497,7 +500,10 @@ ProxyChecks::ProxyChecks(
 }
 
 void ProxyChecks::startNext(rpl::lifetime &slot) {
-	if (_next == int(_proxies.size())) {
+	if (!LocalAutomationAllowed()) {
+		finish();
+		return;
+	} else if (_next == int(_proxies.size())) {
 		return;
 	}
 	const auto index = _next++;
@@ -521,6 +527,8 @@ void ProxyChecks::startNext(rpl::lifetime &slot) {
 
 void ProxyChecks::finish() {
 	if (auto reply = base::take(_reply)) {
+		_permissionLifetime.destroy();
+		_deadline.cancel();
 		for (auto &slot : _active) {
 			slot.destroy();
 		}
@@ -599,6 +607,10 @@ void ProxyChecks::finish() {
 	) | rpl::filter([](const UpdateChecker::Status &status) {
 		return status.phase != Phase::Checking;
 	}) | rpl::take(1) | rpl::on_next([=](const auto &status) {
+		if (!LocalAutomationAllowed()) {
+			reply(Error(u"update check cancelled"_q));
+			return;
+		}
 		const auto phase = status.phase;
 		const auto state = (phase == Phase::Ready)
 			? u"ready"_q
@@ -926,18 +938,18 @@ QByteArray HandleExternalControl(
 		Fn<void(QByteArray)> reply) {
 	if (!IsAppLaunched()) {
 		return Error(u"application is not launched"_q);
-	} else if (!AutomationEnabled()) {
-		if (App().passcodeLocked()) {
-			return Error(u"application is locked"_q);
-		}
-		RequestEnableAutomation();
-		return Error(u"local automation is disabled — confirm in the "
-			u"Telegram window to enable"_q);
-	} else if (command == u"automation-off"_q) { // TEMP test helper.
-		Core::App().settings().writePref<bool>(kAutomationKey, false);
+	} else if (command == u"automation-off"_q) {
+		Core::App().settings().setLocalAutomationEnabled(false);
+		Core::App().saveSettings();
 		auto object = QJsonObject();
 		object.insert(u"ok"_q, true);
 		return Pack(object);
+	} else if (App().passcodeLocked()) {
+		return Error(u"application is locked"_q);
+	} else if (!LocalAutomationAllowed()) {
+		RequestEnableAutomation();
+		return Error(u"local automation is disabled — confirm in the "
+			u"netgram window to enable"_q);
 	} else if (command == u"ping"_q) {
 		auto object = QJsonObject();
 		object.insert(u"ok"_q, true);

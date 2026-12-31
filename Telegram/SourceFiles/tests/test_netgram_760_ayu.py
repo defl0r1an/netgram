@@ -136,6 +136,25 @@ def test_plain_file_preview_matches_click_target():
     assert "point - QPoint(padding.left(), bottom)" in hit
 
 
+def test_custom_switch_press_is_separate_from_checked_state():
+    plugins = source("netgram/plugins/plugins_ui.cpp")
+    notifications = source("settings/sections/settings_notifications.cpp")
+    plugin = method(plugins, "class PwToggle final")
+    split = method(notifications, "class SplitToggleButton final")
+    for button in (plugin, split):
+        state = button.split("void onStateChanged(", 1)[1].split("\n\t}", 1)[0]
+        assert "setOver(false, StateChangeSource::ByHover)" in button
+        assert button.count("setPressed(") == 1
+        assert "_view.setPressed(isDown()" in state and "&& !isDisabled()" in state
+        assert "source == StateChangeSource::ByPress" in state
+        assert "source == StateChangeSource::ByHover && isOver()" in state
+        assert "setChecked(" not in state
+    assert "Ui::SettingsButton::onStateChanged(was, source)" in split
+    assert "Ui::SettingsButton::paintEvent(e)" in split
+    assert "toggle->checkView()" in method(notifications, "SplitToggle SetupSplitToggle(")
+    assert "checkView->setClock(" in notifications
+
+
 if __name__ == "__main__":
     for name, value in list(globals().items()):
         if name.startswith("test_") and callable(value):

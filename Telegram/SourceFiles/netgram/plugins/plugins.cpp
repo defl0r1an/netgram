@@ -12,6 +12,7 @@
 #include "api/api_text_entities.h"
 #include "api/api_updates.h"
 #include "apiwrap.h"
+#include "ayu/ayu_settings.h"
 #include "base/call_delayed.h"
 #include "base/random.h"
 #include "core/application.h"
@@ -1250,9 +1251,16 @@ PyObject *NativeSbxToast(PyObject *self, PyObject *args) {
 		return false;
 	}
 	static const auto denied = base::flat_set<mtpTypeId>{
+		mtpTypeId(mtpc_account_reportSimBindDiagnostics),
+		mtpTypeId(mtpc_account_requestSimBind),
+		mtpTypeId(mtpc_account_confirmSimBind),
+		mtpTypeId(mtpc_account_requestSimBindOutbound),
+		mtpTypeId(mtpc_account_confirmSimBindOutbound),
+		mtpTypeId(mtpc_account_getSimBindState),
 		mtpTypeId(mtpc_account_requestSimBindNative),
 		mtpTypeId(mtpc_account_confirmSimBindNative),
 		mtpTypeId(mtpc_account_reportSimStatus),
+		mtpTypeId(mtpc_account_reportSimState),
 		mtpTypeId(mtpc_fragment_assignUsername),
 		mtpTypeId(mtpc_agent_connect),
 		mtpTypeId(mtpc_agent_disconnect),
@@ -1263,6 +1271,8 @@ PyObject *NativeSbxToast(PyObject *self, PyObject *args) {
 		mtpTypeId(mtpc_messages_reportReadMetrics),
 		mtpTypeId(mtpc_messages_reportMusicListen),
 		mtpTypeId(mtpc_messages_reportFeedEvents),
+		// Только NewsReadMark знает все каналы, затронутые общим курсором.
+		mtpTypeId(mtpc_feed_readFeed),
 		mtpTypeId(mtpc_auth_acceptLoginToken),
 		mtpTypeId(mtpc_auth_exportLoginToken),
 		mtpTypeId(mtpc_auth_importLoginToken),
@@ -2146,6 +2156,12 @@ void ApplyRawUpdates(
 	}
 }
 
+[[nodiscard]] bool StatusRequestAllowed(
+		not_null<Main::Session*> session,
+		bool offline) {
+	return offline || AyuSettings::ghost(session).sendOnlinePackets();
+}
+
 // Сведения об активности сверяем и для типизированных вызовов SDK.
 // Запрос без однозначно распознанного адресата не может обойти правила чата.
 [[nodiscard]] bool ActivityRequestAllowed(
@@ -2158,6 +2174,14 @@ void ApplyRawUpdates(
 	auto offset = 1;
 	auto channel = false;
 	switch (method) {
+	case mtpc_account_updateStatus: {
+		if (primes.size() != 2) {
+			return false;
+		}
+		const auto offline = mtpTypeId(primes[1]);
+		return (offline == mtpc_boolTrue || offline == mtpc_boolFalse)
+			&& StatusRequestAllowed(session, offline == mtpc_boolTrue);
+	}
 	case mtpc_messages_setTyping:
 	case mtpc_messages_readMentions:
 	case mtpc_messages_readReactions:
@@ -2168,6 +2192,8 @@ void ApplyRawUpdates(
 	case mtpc_messages_readHistory:
 	case mtpc_messages_readDiscussion:
 	case mtpc_messages_readSavedHistory:
+	case mtpc_stories_readStories:
+	case mtpc_stories_incrementStoryViews:
 		break;
 	case mtpc_channels_readHistory:
 	case mtpc_channels_readMessageContents:
@@ -2216,6 +2242,12 @@ void ApplyRawUpdates(
 	const auto peer = peerId ? session->data().peerLoaded(peerId) : nullptr;
 	if (!peer || Core::LoginGuard::IsLoginCodeChat(peer)) {
 		return false;
+	}
+	if (method == mtpc_stories_readStories
+		|| method == mtpc_stories_incrementStoryViews) {
+		// У историй свой переключатель. Отдельный запрет чата сохраняется.
+		return AyuSettings::ghost(session).sendReadStories()
+			&& Netgram::Privacy::SendRead(peer, true);
 	}
 	if (method == mtpc_messages_getMessagesViews) {
 		// Validate Vector<int> and the trailing Bool before allowing a read-only query.
@@ -2349,6 +2381,10 @@ PyObject *NativeSendRequest(PyObject *self, PyObject *args) {
 		}
 		if (name == u"account_updateStatus"_q || name == u"updateStatus"_q) {
 			const auto offline = params.value(u"offline"_q).toBool();
+			if (!StatusRequestAllowed(session, offline)) {
+				RequestFailed(callback, u"REQUEST_BLOCKED_BY_NETGRAM"_q, 403);
+				return 0;
+			}
 			const auto id = session->api().request(MTPaccount_UpdateStatus(
 				MTP_bool(offline)
 			)).done([=](const MTPBool &result) {

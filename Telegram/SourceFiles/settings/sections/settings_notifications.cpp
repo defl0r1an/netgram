@@ -151,6 +151,52 @@ not_null<Ui::SettingsButton*> AddNotificationButton(
 	return button;
 }
 
+class SplitToggleButton final : public Ui::SettingsButton {
+public:
+	SplitToggleButton(
+		QWidget *parent,
+		const style::SettingsButton &st,
+		bool checked)
+	: SettingsButton(parent, nullptr, st)
+	, _view(st.toggle, checked, [=] { update(); }) {
+	}
+
+	[[nodiscard]] not_null<Ui::ToggleView*> checkView() {
+		return &_view;
+	}
+
+private:
+	void leaveEventHook(QEvent *e) override {
+		if (isDown()) {
+			setOver(false, StateChangeSource::ByHover);
+		}
+		Ui::SettingsButton::leaveEventHook(e);
+	}
+
+	void onStateChanged(State was, StateChangeSource source) override {
+		Ui::SettingsButton::onStateChanged(was, source);
+		_view.setStyle(isOver() ? st().toggleOver : st().toggle);
+		_view.setPressed(isDown()
+			&& !isDisabled()
+			&& (source == StateChangeSource::ByPress
+				|| (source == StateChangeSource::ByHover && isOver())));
+	}
+
+	void paintEvent(QPaintEvent *e) override {
+		Ui::SettingsButton::paintEvent(e);
+		auto p = QPainter(this);
+		const auto size = _view.getSize();
+		_view.paint(
+			p,
+			width() - st().toggleSkip - size.width(),
+			(height() - size.height()) / 2,
+			width());
+	}
+
+	Ui::ToggleView _view;
+
+};
+
 SplitToggle SetupSplitToggle(
 		not_null<Ui::VerticalLayout*> container,
 		rpl::producer<QString> title,
@@ -163,14 +209,10 @@ SplitToggle SetupSplitToggle(
 		icon,
 		std::move(details));
 	const auto &st = st::settingsNotificationType;
-	const auto toggle = Ui::CreateChild<Ui::SettingsButton>(
+	const auto toggle = Ui::CreateChild<SplitToggleButton>(
 		button.get(),
-		nullptr,
-		st);
-	const auto checkView = button->lifetime().make_state<Ui::ToggleView>(
-		st.toggle,
-		checked,
-		[=] { toggle->update(); });
+		st,
+		checked);
 
 	const auto separator = Ui::CreateChild<Ui::RpWidget>(button.get());
 	separator->paintRequest(
@@ -191,21 +233,7 @@ SplitToggle SetupSplitToggle(
 			size.width());
 	}, toggle->lifetime());
 
-	const auto checkWidget = Ui::CreateChild<Ui::RpWidget>(toggle);
-	checkWidget->resize(checkView->getSize());
-	checkWidget->paintRequest(
-	) | rpl::on_next([=] {
-		auto p = QPainter(checkWidget);
-		checkView->paint(p, 0, 0, checkWidget->width());
-	}, checkWidget->lifetime());
-	toggle->sizeValue(
-	) | rpl::on_next([=](const QSize &s) {
-		checkWidget->moveToRight(
-			st.toggleSkip,
-			(s.height() - checkWidget->height()) / 2);
-	}, toggle->lifetime());
-
-	return { button, toggle, checkView };
+	return { button, toggle, toggle->checkView() };
 }
 
 [[nodiscard]] bool MutedTemporarily(

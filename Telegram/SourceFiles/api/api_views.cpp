@@ -16,10 +16,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item.h"
 #include "main/main_session.h"
 
-// netgram includes
-#include "ayu/ayu_settings.h"
-
-
 namespace Api {
 namespace {
 
@@ -30,11 +26,38 @@ constexpr auto kMaxPollPerRequest = 100;
 
 } // namespace
 
+void ViewsManager::PendingViews::disableIncrement() {
+	readOnly.merge(counted.begin(), counted.end());
+	counted.clear();
+}
+
 ViewsManager::ViewsManager(not_null<ApiWrap*> api)
 : _session(&api->session())
 , _api(&api->instance())
 , _incrementTimer([=] { viewsIncrement(); })
 , _pollTimer([=] { sendPollRequests(); }) {
+	Netgram::Privacy::ReadPolicyChanges(_session) | rpl::on_next([=] {
+		for (auto &[peer, pending] : _toIncrement) {
+			if (!Netgram::Privacy::SendRead(peer)) {
+				pending.disableIncrement();
+			}
+		}
+		// MTP may still be holding an increment while offline. Retain the
+		// counter lookup, never the increment, after revocation.
+		for (auto i = _incrementRequests.begin(); i != _incrementRequests.end();) {
+			const auto &sent = i->second.counted;
+			if (sent.empty() || Netgram::Privacy::SendRead(i->first)) {
+				++i;
+				continue;
+			}
+			_api.request(i->second.id).cancel();
+			_toIncrement[i->first].readOnly.merge(sent.begin(), sent.end());
+			i = _incrementRequests.erase(i);
+		}
+		if (!_toIncrement.empty() && !_incrementTimer.isActive()) {
+			_incrementTimer.callOnce(kSendViewsTimeout);
+		}
+	}, _privacyLifetime);
 }
 
 void ViewsManager::scheduleIncrement(not_null<HistoryItem*> item) {
@@ -53,7 +76,11 @@ void ViewsManager::scheduleIncrement(not_null<HistoryItem*> item) {
 		j = _toIncrement.emplace(peer).first;
 		_incrementTimer.callOnce(kSendViewsTimeout);
 	}
-	j->second.emplace(item->id);
+	// A later permission change cannot turn a private view into a counted one.
+	auto &ids = Netgram::Privacy::SendRead(peer)
+		? j->second.counted
+		: j->second.readOnly;
+	ids.emplace(item->id);
 }
 
 void ViewsManager::removeIncremented(not_null<PeerData*> peer) {
@@ -94,15 +121,22 @@ void ViewsManager::viewsIncrement() {
 			continue;
 		}
 
-		QVector<MTPint> ids;
-		ids.reserve(i->second.size());
-		for (const auto &msgId : i->second) {
+		auto &pending = i->second;
+		const auto allowed = Netgram::Privacy::SendRead(i->first);
+		if (!allowed) {
+			pending.disableIncrement();
+		}
+		const auto increment = allowed && pending.readOnly.empty();
+		auto batch = base::take(increment ? pending.counted : pending.readOnly);
+		auto ids = QVector<MTPint>();
+		ids.reserve(batch.size());
+		for (const auto &msgId : batch) {
 			ids.push_back(MTP_int(msgId));
 		}
 		const auto requestId = _api.request(MTPmessages_GetMessagesViews(
 			i->first->input(),
 			MTP_vector<MTPint>(ids),
-			MTP_bool(Netgram::Privacy::SendRead(i->first))
+			MTP_bool(increment)
 		)).done([=](
 				const MTPmessages_MessageViews &result,
 				mtpRequestId requestId) {
@@ -111,8 +145,15 @@ void ViewsManager::viewsIncrement() {
 			fail(error, requestId);
 		}).afterDelay(5).send();
 
-		_incrementRequests.emplace(i->first, requestId);
-		i = _toIncrement.erase(i);
+		_incrementRequests.emplace(i->first, ViewsRequest{
+			.id = requestId,
+			.counted = increment ? std::move(batch) : base::flat_set<MsgId>(),
+		});
+		if (pending.counted.empty() && pending.readOnly.empty()) {
+			i = _toIncrement.erase(i);
+		} else {
+			++i;
+		}
 	}
 }
 
@@ -210,11 +251,13 @@ void ViewsManager::done(
 	owner.processUsers(data.vusers());
 	owner.processChats(data.vchats());
 	auto &v = data.vviews().v;
-	if (ids.size() == v.size()) {
-		for (const auto &[peer, id] : _incrementRequests) {
-			if (id != requestId) {
-				continue;
-			}
+	for (auto i = _incrementRequests.begin(); i != _incrementRequests.end(); ++i) {
+		if (i->second.id != requestId) {
+			continue;
+		}
+		const auto peer = i->first;
+		_incrementRequests.erase(i);
+		if (ids.size() == v.size()) {
 			for (auto j = 0, l = int(ids.size()); j < l; ++j) {
 				if (const auto item = owner.message(peer->id, ids[j].v)) {
 					v[j].match([&](const MTPDmessageViews &data) {
@@ -233,9 +276,8 @@ void ViewsManager::done(
 					});
 				}
 			}
-			_incrementRequests.erase(peer);
-			break;
 		}
+		break;
 	}
 	if (!_toIncrement.empty() && !_incrementTimer.isActive()) {
 		_incrementTimer.callOnce(kSendViewsTimeout);
@@ -243,8 +285,8 @@ void ViewsManager::done(
 }
 
 void ViewsManager::fail(const MTP::Error &error, mtpRequestId requestId) {
-	for (const auto &[peer, id] : _incrementRequests) {
-		if (id == requestId) {
+	for (const auto &[peer, request] : _incrementRequests) {
+		if (request.id == requestId) {
 			_incrementRequests.erase(peer);
 			break;
 		}

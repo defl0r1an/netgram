@@ -130,6 +130,8 @@ void SetupScenario(not_null<Runner*> runner) {
 	runner->add({
 		.name = u"netgram CLI"_q,
 		.run = [] {
+			Check(!Core::App().settings().localAutomationEnabled(),
+				u"CLI: local control disabled by default"_q);
 			const auto parsed = Core::Cli::ParseArguments({
 				u"-ghost"_q, u"--no-log-file"_q, u"-testagent"_q,
 				u"-workdir"_q, u"private_directory"_q,
@@ -446,14 +448,21 @@ void SetupScenario(not_null<Runner*> runner) {
 					&& frame.devicePixelRatio() == 2.
 					&& NotificationMosaic(QImage()).isNull(),
 					u"notifications: mosaic scale and original frame"_q);
-				auto settings = Core::Settings();
-				Check(!settings.notificationPixels(), u"notifications: opt-in"_q);
-				settings.setNotificationPixels(true);
-				settings.setPlainMode(true);
-				auto restored = Core::Settings();
-				restored.addFromSerialized(settings.serialize(), AppVersion);
-				Check(restored.notificationPixels() && restored.plainMode(),
-					u"notifications: saved preference alongside Plain"_q);
+				auto &settings = Core::App().settings();
+				const auto first = (phase == u"hide"_q);
+				if (first) {
+					Check(!settings.notificationPixels() && !settings.plainMode(),
+						u"notifications: opt-in"_q);
+				} else {
+					Check(settings.notificationPixels() && settings.plainMode(),
+						u"notifications: saved preference alongside Plain"_q);
+				}
+				settings.setNotificationPixels(first);
+				settings.setPlainMode(first);
+				Core::App().saveSettings();
+				Check(settings.notificationPixels() == first
+					&& settings.plainMode() == first,
+					u"notifications: apply and reset preferences"_q);
 			}
 			{
 				using namespace Netgram::Privacy;

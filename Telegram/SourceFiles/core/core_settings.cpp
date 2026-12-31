@@ -33,6 +33,7 @@ constexpr auto kMinIvZoom = 25;
 constexpr auto kMaxIvZoom = 400;
 constexpr auto kLanguageCodesFormat = qint32(1);
 constexpr auto kNotificationPixelsPref = "netgram/notificationPixels"_cs;
+constexpr auto kAutomationPref = "automation.enabled"_cs;
 constexpr auto kPlainModePref = "plain_mode"_cs;
 
 [[nodiscard]] QString SerializeLanguage(QLocale::Language language) {
@@ -1413,6 +1414,7 @@ void Settings::addFromSerialized(
 	}
 	_suggestAnimatedEmoji = (suggestAnimatedEmoji == 1);
 	_cornerReply = (cornerReply == 1);
+	_localAutomationEnabled = readPref<bool>(kAutomationPref, false);
 	_plainMode = readPref<bool>(kPlainModePref);
 	_notificationPixels = readPref<bool>(kNotificationPixelsPref);
 	_cornerReaction = (cornerReaction == 1);
@@ -1709,6 +1711,14 @@ void Settings::setProxyStealthOptions(const MTP::ProxyStealthOptions &value) {
 	writePrefGeneric("mtproxy/wssDomain", value.wssCustomDomain.toUtf8());
 }
 
+void Settings::setLocalAutomationEnabled(bool enabled) {
+	if (_localAutomationEnabled.current() == enabled) {
+		return;
+	}
+	_localAutomationEnabled = enabled;
+	writePref<bool>(kAutomationPref, enabled);
+}
+
 void Settings::setPlainMode(bool value) {
 	if (_plainMode.current() == value) {
 		return;
@@ -1976,6 +1986,7 @@ void Settings::setLegacyEmojiVariants(QMap<QString, int> data) {
 
 void Settings::resetOnLastLogout() {
 	_adaptiveForWide = true;
+	_localAutomationEnabled = false;
 	_plainMode = false;
 	_notificationPixels = false;
 	_moderateModeEnabled = false;

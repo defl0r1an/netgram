@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "platform/win/launcher_win.h"
 
 #include "base/platform/base_platform_file_utilities.h"
+#include "core/cli/cli_output.h"
 #include "core/crash_reports.h"
 #include "core/update_checker.h"
 #include "platform/win/command_line_win.h"
@@ -152,8 +153,10 @@ void InstallTestAgentCrashHandling() {
 
 std::optional<int> RunCliCommand(const Core::Cli::ParseResult &request) {
 	using Core::Cli::InstallUpdate;
-	if (const auto install = std::get_if<InstallUpdate>(&request)) {
-		return RunUpdateInstaller(install->package, install->beta);
+	if (std::holds_alternative<InstallUpdate>(request)) {
+		// Protected installs require a v2 package. netgram publishes only v1.
+		return Core::Cli::PrintFailure(
+			u"Use the netgram setup file to update a protected installation."_q);
 	}
 	return std::nullopt;
 }

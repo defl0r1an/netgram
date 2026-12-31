@@ -11,6 +11,8 @@ namespace Core {
 
 inline constexpr auto kProxyCheckDeadline = 30000;
 
+[[nodiscard]] bool LocalAutomationAllowed();
+
 [[nodiscard]] bool HasThemeExtension(const QString &path);
 
 [[nodiscard]] QByteArray HandleExternalControl(

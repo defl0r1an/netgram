@@ -182,31 +182,23 @@ FeedEvents::FeedEvents(not_null<ApiWrap*> api)
 	const auto held = ReadEvents(local.readPref<QByteArray>(kHeldPref));
 	events.append(held);
 
-	// A rating an hour old is not replayed: its call carries no time, and
-	// the post may have been rated again since, on another device.
+	// Legacy queues contain passive visits without their viewing chat.
+	// Only explicit ratings can be replayed, and only while they are fresh.
 	const auto oldest = base::unixtime::now() - kMaxEventAge;
 	auto discarded = false;
 	for (auto &event : events) {
-		if (IsRating(event)) {
-			if (EventEnd(event) > oldest) {
-				_ratings.push_back(std::move(event));
-			} else {
-				discarded = true;
-			}
-		} else if (Netgram::Privacy::SendRead(
-				_session,
-				EventPost(event.data()).peer)) {
-			_pending.push_back(std::move(event));
+		if (IsRating(event)
+			&& event.data().vevent_time()
+			&& event.data().vrandom_id()
+			&& EventEnd(event) > oldest) {
+			_ratings.push_back(std::move(event));
 		} else {
 			discarded = true;
 		}
 	}
 	if (!held.isEmpty() || discarded) {
-		save();
-		saveHeld();
-	}
-	if (!_pending.isEmpty()) {
-		_timer.callOnce(kSendTimeout);
+		WriteOrClear(local, kOutboxPref, _ratings);
+		local.clearPref(kHeldPref);
 	}
 	crl::on_main(this, [=, ratings = _ratings] {
 		for (const auto &rating : ratings) {
@@ -305,13 +297,13 @@ void FeedEvents::push(MTPInputFeedEvent &&event) {
 	if (IsRating(event)) {
 		_ratings.push_back(event);
 		sendRating(event);
+		save();
 	} else {
 		_pending.push_back(std::move(event));
 		if (!_requestId && !_timer.isActive()) {
 			_timer.callOnce(kSendTimeout);
 		}
 	}
-	save();
 }
 
 // A rating goes at once, after the post's previous one (a parked Undo must
@@ -361,23 +353,16 @@ void FeedEvents::discardPassiveEvents() {
 	_listViews.clear();
 	_lastKey = decltype(_lastKey)();
 	_lastTime = 0;
-	const auto held = _held.size();
 	for (auto i = _held.begin(); i != _held.end();) {
 		i = IsRating(i->second) ? std::next(i) : _held.erase(i);
 	}
-	if (_held.size() != held) {
-		saveHeld();
-	}
-	if (!_pending.isEmpty()) {
-		_pending.clear();
-		_saveQueued = true;
-	}
+	_pending.clear();
 	writeOutbox();
 	checkQuit();
 }
 
 // Events an hour old are dropped, but the ones in flight.
-bool FeedEvents::prune() {
+void FeedEvents::prune() {
 	const auto oldest = base::unixtime::now() - kMaxEventAge;
 	const auto from = _pending.begin() + _sending;
 	const auto till = std::remove_if(from, _pending.end(), [&](
@@ -387,17 +372,14 @@ bool FeedEvents::prune() {
 				_session,
 				EventPost(event.data()).peer);
 	});
-	const auto result = (till != _pending.end());
 	_pending.erase(till, _pending.end());
-	return result;
 }
 
 void FeedEvents::send() {
 	if (_requestId) {
 		return;
-	} else if (prune()) {
-		save();
 	}
+	prune();
 	if (_pending.isEmpty()) {
 		return;
 	} else if (const auto wait = _floodUntil - crl::now(); wait > 0) {
@@ -475,7 +457,6 @@ void FeedEvents::finish(int sent) {
 	_requestId = 0;
 	_ageTimer.cancel();
 	_pending.remove(0, sent);
-	save();
 	if (Core::Quitting()) {
 		if (sent) {
 			send();
@@ -500,8 +481,7 @@ void FeedEvents::save() {
 
 void FeedEvents::writeOutbox() {
 	if (base::take(_saveQueued)) {
-		prune();
-		WriteOrClear(_session->local(), kOutboxPref, _pending + _ratings);
+		WriteOrClear(_session->local(), kOutboxPref, _ratings);
 	}
 }
 
@@ -509,7 +489,9 @@ void FeedEvents::saveHeld() {
 	auto events = QVector<MTPInputFeedEvent>();
 	events.reserve(_held.size());
 	for (const auto &[randomId, event] : _held) {
-		events.push_back(event);
+		if (IsRating(event)) {
+			events.push_back(event);
+		}
 	}
 	WriteOrClear(_session->local(), kHeldPref, events);
 }

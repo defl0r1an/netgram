@@ -34,3 +34,4 @@ Telegram/SourceFiles/tests/test_netgram_760_notifications.py
 Telegram/SourceFiles/tests/test_netgram_760_privacy.py
 Telegram/SourceFiles/tests/test_netgram_760.py
 Telegram/SourceFiles/tests/test_netgram_760_cli.py
+Telegram/SourceFiles/tests/test_netgram_760_updater.py

@@ -543,9 +543,9 @@ jobs:
               if ($process.ExitCode -ne 0 -or $log -notmatch '(?m)^TEST_COMPLETE\s*$' -or
                   $log -match 'TEST_RESULT: (FAIL|N/A):') { throw "Preflight failed: $phase" }
               $expected = if ($phase -eq 'restore-and-install') {
-                @('topic still hidden after restart', 'other topic visible after restart', 'topic restored', 'KPM fixture initially absent', 'installed file matches signed KPM hash', 'plugin not executed', 'KPM installed via catalog')
+                @('notifications: saved preference alongside Plain', 'topic still hidden after restart', 'other topic visible after restart', 'topic restored', 'KPM fixture initially absent', 'installed file matches signed KPM hash', 'plugin not executed', 'KPM installed via catalog')
               } else {
-                @('fixture topic initially visible', 'topic hidden before restart', 'other topic remains visible')
+                @('notifications: opt-in', 'fixture topic initially visible', 'topic hidden before restart', 'other topic remains visible')
               }
               $expected += @(
                 'calculator: offline rates, cross rates and nominal',
@@ -562,12 +562,30 @@ jobs:
                 'local read: clear badges and preserve rule',
                 'chat privacy serialized and isolated',
                 'one-time snow expiry across new year',
-                'folder mask changed without resizing'
+                'folder mask changed without resizing',
+                'CLI: legacy ghost and test agent with new flags',
+                'CLI: local control disabled by default',
+                'CLI: private arguments omitted',
+                'CLI: reject mixed startup and proxy actions',
+                'CLI: restart keeps privacy and drops test mode',
+                'folders: pending removal',
+                'folders: single custom tab',
+                'folders: undo removal',
+                'notifications: apply and reset preferences',
+                'notifications: mosaic scale and original frame',
+                'privacy: allowed views resume after a rule change',
+                'privacy: blocked views, visits and forwarded posts',
+                'privacy: explicit feed ratings remain available',
+                'privacy: forwarded posts respect the source rule',
+                'privacy: typing changes leave read policy intact'
               )
               $expected += if ($phase -eq 'restore-and-install') {
                 @('expired snow removed after restart', 'KPM safe mode with clean profile', 'icon pack restored after restart', 'restore default icon pack', 'KPM consent scoped to the inspected file')
               } else {
                 @('save expired snow preference', 'save sample icon pack', 'reject unknown icons, truncated and oversized packs atomically')
+              }
+              if ([regex]::Matches($log, '(?m)^TEST_RESULT: PASS: CLI: restart keeps privacy and drops test mode\s*$').Count -ne 3) {
+                throw "CLI restart coverage incomplete: $phase"
               }
               foreach ($check in $expected) {
                 if (!$log.Contains("TEST_RESULT: PASS: $check")) { throw "Missing verification: $check" }

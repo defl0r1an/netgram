@@ -586,6 +586,14 @@ public:
 	[[nodiscard]] rpl::producer<bool> cornerReplyValue() const {
 		return _cornerReply.value();
 	}
+	void setLocalAutomationEnabled(bool enabled);
+	[[nodiscard]] bool localAutomationEnabled() const {
+		return _localAutomationEnabled.current();
+	}
+	[[nodiscard]] rpl::producer<bool> localAutomationEnabledValue() const {
+		return _localAutomationEnabled.value();
+	}
+
 	void setPlainMode(bool value);
 	[[nodiscard]] bool plainMode() const {
 		return _plainMode.current();
@@ -1198,6 +1206,7 @@ private:
 	bool _suggestAnimatedEmoji = true;
 	rpl::variable<bool> _cornerReply = true;
 	bool _notificationPixels = false;
+	rpl::variable<bool> _localAutomationEnabled = false;
 	rpl::variable<bool> _plainMode = false;
 	rpl::variable<bool> _cornerReaction = true;
 	rpl::variable<bool> _pullToNextChannel = true;

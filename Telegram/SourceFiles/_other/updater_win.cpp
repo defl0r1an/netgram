@@ -435,59 +435,97 @@ bool update() {
 	return true;
 }
 
-void updateRegistry() {
-	if (versionNum && versionNum != 0x7FFFFFFF && versionNum != 0x7FFFFFFE) {
-		writeLog(L"Updating registry..");
-		versionStr[versionLen / 2] = 0;
-		HKEY rkey;
-		LSTATUS status = RegOpenKeyEx(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{AB8971FC-807B-4A9C-B914-53D1B54461E8}_is1", 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &rkey);
-		if (status == ERROR_SUCCESS) {
-			writeLog(L"Checking registry install location..");
-			static const int bufSize = 4096;
-			DWORD locationType, locationSize = bufSize * 2;
-			WCHAR locationStr[bufSize], exp[bufSize];
-			if (RegQueryValueEx(rkey, L"InstallLocation", 0, &locationType, (BYTE*)locationStr, &locationSize) == ERROR_SUCCESS) {
-				locationSize /= 2;
-				if (locationStr[locationSize - 1]) {
-					locationStr[locationSize++] = 0;
-				}
-				if (locationType == REG_EXPAND_SZ) {
-					DWORD copy = ExpandEnvironmentStrings(locationStr, exp, bufSize);
-					if (copy <= bufSize) {
-						memcpy(locationStr, exp, copy * sizeof(WCHAR));
-					}
-				}
-				if (locationType == REG_EXPAND_SZ || locationType == REG_SZ) {
-					if (PathCanonicalize(exp, locationStr)) {
-						memcpy(locationStr, exp, bufSize * sizeof(WCHAR));
-						if (GetFullPathName(L".", bufSize, exp, 0) < bufSize) {
-							wstring installpath = locationStr, mypath = exp;
-							if (installpath == mypath + L"\\" || true) { // always update reg info, if we found it
-								WCHAR nameStr[bufSize], dateStr[bufSize], publisherStr[bufSize], icongroupStr[bufSize];
-								SYSTEMTIME stLocalTime;
-								GetLocalTime(&stLocalTime);
-								RegSetValueEx(rkey, L"DisplayVersion", 0, REG_SZ, (const BYTE*)versionStr, ((versionLen / 2) + 1) * sizeof(WCHAR));
-								wsprintf(nameStr, L"netgram");
-								RegSetValueEx(rkey, L"DisplayName", 0, REG_SZ, (const BYTE*)nameStr, (wcslen(nameStr) + 1) * sizeof(WCHAR));
-								wsprintf(publisherStr, L"netgram");
-								RegSetValueEx(rkey, L"Publisher", 0, REG_SZ, (const BYTE*)publisherStr, (wcslen(publisherStr) + 1) * sizeof(WCHAR));
-								wsprintf(icongroupStr, L"netgram");
-								RegSetValueEx(rkey, L"Inno Setup: Icon Group", 0, REG_SZ, (const BYTE*)icongroupStr, (wcslen(icongroupStr) + 1) * sizeof(WCHAR));
-								wsprintf(dateStr, L"%04d%02d%02d", stLocalTime.wYear, stLocalTime.wMonth, stLocalTime.wDay);
-								RegSetValueEx(rkey, L"InstallDate", 0, REG_SZ, (const BYTE*)dateStr, (wcslen(dateStr) + 1) * sizeof(WCHAR));
+namespace {
 
-								const WCHAR *appURL = L"https://github.com/defl0r1an/netgram";
-								RegSetValueEx(rkey, L"HelpLink", 0, REG_SZ, (const BYTE*)appURL, (wcslen(appURL) + 1) * sizeof(WCHAR));
-								RegSetValueEx(rkey, L"URLInfoAbout", 0, REG_SZ, (const BYTE*)appURL, (wcslen(appURL) + 1) * sizeof(WCHAR));
-								RegSetValueEx(rkey, L"URLUpdateInfo", 0, REG_SZ, (const BYTE*)appURL, (wcslen(appURL) + 1) * sizeof(WCHAR));
-							}
-						}
-					}
-				}
-			}
-			RegCloseKey(rkey);
-		}
+[[nodiscard]] wstring NormalizedInstallPath(const wstring &path) {
+	if (path.empty() || PathIsRelativeW(path.c_str())) {
+		return {};
 	}
+	auto full = wstring(32768, L'\0');
+	const auto count = GetFullPathNameW(
+		path.c_str(),
+		DWORD(full.size()),
+		full.data(),
+		nullptr);
+	if (!count || count >= full.size()) {
+		return {};
+	}
+	full.resize(count);
+	while (full.size() > 3 && full.back() == L'\\') {
+		full.pop_back();
+	}
+	return full;
+}
+
+[[nodiscard]] bool MatchesInstallLocation(HKEY key) {
+	auto location = wstring(32768, L'\0');
+	auto size = DWORD(location.size() * sizeof(WCHAR));
+	if (RegGetValueW(
+			key,
+			nullptr,
+			L"InstallLocation",
+			RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+			nullptr,
+			location.data(),
+			&size) != ERROR_SUCCESS) {
+		return false;
+	}
+	location.resize(wcslen(location.c_str()));
+	const auto target = NormalizedInstallPath(updateTo);
+	return !target.empty() && equal(target, NormalizedInstallPath(location));
+}
+
+} // namespace
+
+void updateRegistry() {
+	if (!versionNum || versionNum == 0x7FFFFFFF || versionNum == 0x7FFFFFFE
+		|| !versionLen || (versionLen % sizeof(WCHAR)) != 0
+		|| versionLen >= sizeof(versionStr)) {
+		return;
+	}
+	HKEY key = nullptr;
+	if (RegOpenKeyExW(
+			HKEY_CURRENT_USER,
+			L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\"
+			L"{AB8971FC-807B-4A9C-B914-53D1B54461E8}_is1",
+			0,
+			KEY_QUERY_VALUE | KEY_SET_VALUE,
+			&key) != ERROR_SUCCESS) {
+		return;
+	}
+	// The profile directory and a parallel portable copy may both differ
+	// from the installation recorded by Inno Setup.
+	if (MatchesInstallLocation(key)) {
+		writeLog(L"Updating registry..");
+		const auto set = [=](const WCHAR *name, const WCHAR *value) {
+			RegSetValueExW(
+				key,
+				name,
+				0,
+				REG_SZ,
+				reinterpret_cast<const BYTE*>(value),
+				DWORD((wcslen(value) + 1) * sizeof(WCHAR)));
+		};
+		// Inno Setup always includes the patch number, even when it is zero.
+		const auto version = std::to_wstring(versionNum / 1000000)
+			+ L"." + std::to_wstring((versionNum / 1000) % 1000)
+			+ L"." + std::to_wstring(versionNum % 1000);
+		set(L"DisplayVersion", version.c_str());
+		set(L"DisplayName", L"netgram");
+		set(L"Publisher", L"netgram");
+		set(L"Inno Setup: Icon Group", L"netgram");
+
+		auto st = SYSTEMTIME();
+		GetLocalTime(&st);
+		WCHAR date[16] = {};
+		wsprintfW(date, L"%04d%02d%02d", st.wYear, st.wMonth, st.wDay);
+		set(L"InstallDate", date);
+		const auto url = L"https://github.com/defl0r1an/netgram";
+		set(L"HelpLink", url);
+		set(L"URLInfoAbout", url);
+		set(L"URLUpdateInfo", url);
+	}
+	RegCloseKey(key);
 }
 
 namespace {

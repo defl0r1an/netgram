@@ -76,6 +76,19 @@ def test_relaunch_preserves_privacy_and_install_identity():
     assert 'L"netgram"' in windows and 'L"Telegram.exe"' not in windows
 
 
+def test_portable_upgrade_preserves_another_installation():
+    updater = source("_other/updater_win.cpp")
+    guard = updater.split("bool MatchesInstallLocation(")[1].split("} // namespace")[0]
+    assert 'L"InstallLocation"' in guard and "RegGetValueW(" in guard
+    assert "NormalizedInstallPath(updateTo)" in guard
+    assert "!target.empty() && equal(target, NormalizedInstallPath(location))" in guard
+    registry = updater.split("void updateRegistry() {")[1].split("RegCloseKey(key);")[0]
+    assert "|| true" not in registry
+    assert registry.index("if (MatchesInstallLocation(key))") < registry.index("RegSetValueExW(")
+    assert "std::to_wstring(versionNum % 1000)" in registry
+    assert 'set(L"DisplayVersion", version.c_str());' in registry
+
+
 def test_native_ghost_menu_and_update_action():
     menu = source("platform/mac/global_menu_mac.mm")
     assert "buildGhostModeMenu(NSMenu *menu)" in menu

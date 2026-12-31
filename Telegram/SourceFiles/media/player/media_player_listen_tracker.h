@@ -8,10 +8,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/timer.h"
+#include "base/weak_ptr.h"
+#include "rpl/lifetime.h"
 
 #include <crl/crl_time.h>
 
 class DocumentData;
+
+namespace Main {
+class Session;
+} // namespace Main
 
 namespace Media::Player {
 
@@ -28,6 +34,7 @@ private:
 	void report();
 	void pauseTimedOut();
 
+	base::weak_ptr<Main::Session> _session;
 	DocumentData *_document = nullptr;
 	FullMsgId _contextId;
 	crl::time _listenedMs = 0;

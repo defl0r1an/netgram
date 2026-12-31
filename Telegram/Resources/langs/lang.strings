@@ -11463,3 +11463,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_netgram_plugins_init_failed" = "Plugins could not start safely. Restart netgram to try again.";
 "lng_netgram_notification_pixels" = "Pixelate notifications";
 "lng_netgram_notification_pixels_about" = "Hover over a netgram popup to reveal the sender, photo and text. Enabling this replaces system notifications.";
+
+"lng_netgram_automation_title" = "Local automation";
+"lng_netgram_automation_enable" = "Enable";
+"lng_netgram_automation_unsure" = "Not sure";
+"lng_netgram_automation_request" = "A program wants to control netgram through a local connection. If you allow this, any program running under your user account can view and activate open windows, read chat IDs, edit synced folders, change the proxy, theme and notifications, and lock netgram.\n\nAllow local automation?";
+"lng_netgram_automation_confirm" = "Confirm again to allow local automation. You can turn it off in Advanced Settings under System Integration.";
+"lng_netgram_automation_revoke" = "Disable local automation";

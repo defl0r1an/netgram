@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/timer.h"
 #include "mtproto/instance/sender.h"
+#include "rpl/lifetime.h"
 
 class ApiWrap;
 class PeerData;
@@ -29,6 +30,16 @@ public:
 	void pollExtendedMedia(not_null<HistoryItem*> item, bool force = false);
 
 private:
+	struct PendingViews {
+		base::flat_set<MsgId> counted;
+		base::flat_set<MsgId> readOnly;
+
+		void disableIncrement();
+	};
+	struct ViewsRequest {
+		mtpRequestId id = 0;
+		base::flat_set<MsgId> counted;
+	};
 	struct PollExtendedMediaRequest {
 		crl::time when = 0;
 		mtpRequestId id = 0;
@@ -54,15 +65,15 @@ private:
 	MTP::Sender _api;
 
 	base::flat_map<not_null<PeerData*>, base::flat_set<MsgId>> _incremented;
-	base::flat_map<not_null<PeerData*>, base::flat_set<MsgId>> _toIncrement;
-	base::flat_map<not_null<PeerData*>, mtpRequestId> _incrementRequests;
-	base::flat_map<mtpRequestId, not_null<PeerData*>> _incrementByRequest;
+	base::flat_map<not_null<PeerData*>, PendingViews> _toIncrement;
+	base::flat_map<not_null<PeerData*>, ViewsRequest> _incrementRequests;
 	base::Timer _incrementTimer;
 
 	base::flat_map<
 		not_null<PeerData*>,
 		PollExtendedMediaRequest> _pollRequests;
 	base::Timer _pollTimer;
+	rpl::lifetime _privacyLifetime;
 
 };
 
