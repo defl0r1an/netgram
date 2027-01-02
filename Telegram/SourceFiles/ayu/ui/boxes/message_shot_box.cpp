@@ -68,6 +68,7 @@ void MessageShotBox::setupContent() {
 		if (savedThemeApplyResult != AyuFeatures::MessageShot::SavedThemeApplyResult::Failed) {
 			_config.st = std::make_shared<Ui::ChatStyle>(_selectedPalette.get());
 		} else {
+			AyuFeatures::MessageShot::setPersistedBackground(std::nullopt);
 			shotSettings.clearTheme();
 			_config.st = std::make_shared<Ui::ChatStyle>(_config.controller->chatStyle());
 		}
@@ -265,11 +266,14 @@ void MessageShotBox::setupContent() {
 					const auto cloud = AyuFeatures::MessageShot::getSelectedFromCustom();
 					if (cloud.has_value()) {
 						const auto accountId = _config.controller->session().userId().bare;
+						AyuFeatures::MessageShot::persistChosenBackground();
 						shot.setCloudTheme(accountId, cloud->id, cloud->accessHash, cloud->documentId, cloud->title);
 					} else if (embedded != Window::Theme::EmbeddedType(-1)) {
 						const auto color = AyuFeatures::MessageShot::getSelectedColorFromDefault();
+						AyuFeatures::MessageShot::persistChosenBackground();
 						shot.setEmbeddedTheme(static_cast<int>(embedded), color ? color->rgb() : 0);
 					} else {
+						AyuFeatures::MessageShot::setPersistedBackground(std::nullopt);
 						shot.clearTheme();
 					}
 
@@ -434,6 +438,7 @@ void MessageShotBox::setupContent() {
 		{
 			AyuFeatures::MessageShot::resetCustomSelected();
 			AyuFeatures::MessageShot::resetDefaultSelected();
+			AyuFeatures::MessageShot::setPersistedBackground(std::nullopt);
 			AyuFeatures::MessageShot::resetShotConfig();
 
 			AyuSettings::getInstance().setSimpleQuotesAndReplies(savedSimpleQuotesAndReplies);

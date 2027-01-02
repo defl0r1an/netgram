@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "api/api_news_feed.h"
 
+#include "ayu/ayu_settings.h"
+
 #include "api/api_news_settings.h"
 #include "apiwrap.h"
 #include "core/application.h"
@@ -365,6 +367,9 @@ void NewsFeed::resumeAfterPrepend() {
 
 void NewsFeed::requestAds(Fn<void(Data::SponsoredForNews&&)> done) {
 	if (_adsRequestId || !_query.isEmpty()) {
+		return;
+	} else if (AyuSettings::getInstance().disableAds()) {
+		done(Data::SponsoredForNews());
 		return;
 	}
 	using Flag = MTPfeed_getSponsoredMessages::Flag;

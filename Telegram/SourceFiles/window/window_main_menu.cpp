@@ -903,17 +903,19 @@ void MainMenu::setupMenu() {
 			}
 		}
 		const auto session = &controller->session();
-		addToggledAction(
-			tr::lng_wallet_menu(),
-			{ &st::walletMenuIcon },
-			session->appConfig().value(
-			) | rpl::map([=] {
-				return session->appConfig().walletAvailable();
-			}) | rpl::distinct_until_changed()
-		)->setClickedCallback([=] {
-			controller->window().hideSettingsAndLayer();
-			Wallet::ShowWallet(session);
-		});
+		if (settings.showMoneyInDrawer()) {
+			addToggledAction(
+				tr::lng_wallet_menu(),
+				{ &st::walletMenuIcon },
+				session->appConfig().value(
+				) | rpl::map([=] {
+					return session->appConfig().walletAvailable();
+				}) | rpl::distinct_until_changed()
+			)->setClickedCallback([=] {
+				controller->window().hideSettingsAndLayer();
+				Wallet::ShowWallet(session);
+			});
+		}
 
 		if (settings.showLReadToggleInDrawer()) {
 			addAction(
@@ -946,45 +948,47 @@ void MainMenu::setupMenu() {
 				Ui::show(std::move(box));
 			});
 		}
-		const auto showNews = [=](Qt::KeyboardModifiers modifiers) {
-			if (!Api::NewsAvailable(session)) {
-				ShowNetgramNews(controller);
-				return;
-			}
-			controller->window().hideSettingsAndLayer();
-			if (!(modifiers & Qt::ControlModifier)) {
-				controller->openNews();
-			} else if (Api::NewsAvailable(session)) {
-				controller->showInNewWindow(Window::SeparateId(
-					Window::SeparateType::News,
-					session));
-			}
-			controller->removeLayerBlackout();
-		};
-		const auto news = addBadgedAction(
-			tr::lng_menu_news(),
-			{ &st::menuIconNews },
-			rpl::single(true),
-			QDate(2026, 12, 3));
-		news->setClickedCallback([=] {
-			showNews(news->clickModifiers());
-		});
-		Ui::SetupButtonContextMenu(news, &st::popupMenuWithIcons, [=](
-				not_null<Ui::PopupMenu*> menu) {
-			menu->addAction(tr::lng_netgram_news_search(tr::now), [=] {
-				ShowNetgramNews(controller);
-			}, &st::menuIconSearch);
-			if (!Api::NewsAvailable(session)) {
-				return;
-			}
-			menu->addAction(
-				tr::lng_context_new_window(tr::now),
-				[=] {
-					Ui::PreventDelayedActivation();
-					showNews(Qt::ControlModifier);
-				},
-				&st::menuIconNewWindow);
-		});
+		if (settings.showNewsInDrawer()) {
+			const auto showNews = [=](Qt::KeyboardModifiers modifiers) {
+				if (!Api::NewsAvailable(session)) {
+					ShowNetgramNews(controller);
+					return;
+				}
+				controller->window().hideSettingsAndLayer();
+				if (!(modifiers & Qt::ControlModifier)) {
+					controller->openNews();
+				} else if (Api::NewsAvailable(session)) {
+					controller->showInNewWindow(Window::SeparateId(
+						Window::SeparateType::News,
+						session));
+				}
+				controller->removeLayerBlackout();
+			};
+			const auto news = addBadgedAction(
+				tr::lng_menu_news(),
+				{ &st::menuIconNews },
+				rpl::single(true),
+				QDate(2026, 12, 3));
+			news->setClickedCallback([=] {
+				showNews(news->clickModifiers());
+			});
+			Ui::SetupButtonContextMenu(news, &st::popupMenuWithIcons, [=](
+					not_null<Ui::PopupMenu*> menu) {
+				menu->addAction(tr::lng_netgram_news_search(tr::now), [=] {
+					ShowNetgramNews(controller);
+				}, &st::menuIconSearch);
+				if (!Api::NewsAvailable(session)) {
+					return;
+				}
+				menu->addAction(
+					tr::lng_context_new_window(tr::now),
+					[=] {
+						Ui::PreventDelayedActivation();
+						showNews(Qt::ControlModifier);
+					},
+					&st::menuIconNewWindow);
+			});
+		}
 	} else {
 		addAction(
 			tr::lng_profile_add_contact(),

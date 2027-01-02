@@ -142,6 +142,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 // netgram includes
 #include "ayu/ayu_settings.h"
+#include "history/view/history_view_chat_layout.h"
 #include "ayu/features/message_shot/message_shot.h"
 #include "base/unixtime.h"
 
@@ -386,6 +387,7 @@ ChatWidget::ChatWidget(
 		.mode = ComposeControls::Mode::Normal,
 		.sendMenuDetails = [=] { return sendMenuDetails(); },
 		.regularWindow = controller,
+		.section = this,
 		.stickerOrEmojiChosen = controller->stickerOrEmojiChosen(),
 		.customPlaceholder = _botKeyboardPlaceholder.value(),
 		.scheduledToggleValue = _topic
@@ -1105,6 +1107,18 @@ ChatWidget::ChatWidget(
 		}, lifetime());
 	}
 
+	const auto &ayuSettings = AyuSettings::getInstance();
+	rpl::merge(
+		ayuSettings.centerChatChanges() | rpl::to_empty,
+		ayuSettings.chatContentWidthChanges() | rpl::filter([=] {
+			return AyuSettings::getInstance().centerChat();
+		}) | rpl::to_empty
+	) | rpl::on_next([=] {
+		recountChatWidth();
+		updateControlsGeometry();
+		update();
+	}, lifetime());
+
 	refreshSuggestFromDraft();
 
 	orderWidgets();
@@ -1239,7 +1253,13 @@ void ChatWidget::showMembersDropdown() {
 		orderWidgets();
 	}
 	_membersDropdown->setMaxHeight(countMembersDropdownHeightMax());
-	_membersDropdown->moveToLeft(0, _topBar->height());
+	_membersDropdown->moveToLeft(
+		AyuSettings::getInstance().centerChat()
+			? ComputeChatContentLayout(
+				width(),
+				_subsectionTabs ? _subsectionTabs->leftSkip() : 0).left
+			: 0,
+		_topBar->bottomNoMargins());
 	_membersDropdown->otherEnter();
 }
 
@@ -2587,6 +2607,9 @@ void ChatWidget::sendVoice(const ComposeControls::VoiceToSend &data) {
 		data.transcription,
 		std::move(action));
 
+	if (data.clearVoiceDraft) {
+		data.clearVoiceDraft();
+	}
 	_composeControls->cancelReplyMessage();
 	_composeControls->clearListenState(data.preview);
 	if (cancelSuggestPost()) {
@@ -4303,14 +4326,8 @@ Dialogs::RowDescriptor ChatWidget::activeChat() const {
 	return { _history, messageId };
 }
 
-bool ChatWidget::preventsLock(Fn<void()> &&continueCallback) const {
-	return _composeControls->preventsClose(std::move(continueCallback));
-}
-
-bool ChatWidget::preventsClose(Fn<void()> &&continueCallback) const {
-	if (preventsLock(base::duplicate(continueCallback))) {
-		return true;
-	} else if (!_newTopicDiscarded
+bool ChatWidget::confirmDiscard(Fn<void()> continueCallback) const {
+	if (!_newTopicDiscarded
 		&& _topic
 		&& _topic->creating()) {
 		const auto weak = base::make_weak(this);
@@ -4908,20 +4925,45 @@ void ChatWidget::resizeEvent(QResizeEvent *e) {
 	if (!width() || !height()) {
 		return;
 	}
-	_composeControls->resizeToWidth(width());
 	recountChatWidth();
 	updateControlsGeometry();
 }
 
+void ChatWidget::wheelEvent(QWheelEvent *e) {
+	if (AyuSettings::getInstance().centerChat()
+		&& !_scroll->isHidden()
+		&& e->position().y() >= _scroll->y()
+		&& e->position().y() < _scroll->y() + _scroll->height()
+		&& !_scroll->geometry().contains(e->position().toPoint())
+		&& _scroll->viewportEvent(e)) {
+		return;
+	}
+	SectionWidget::wheelEvent(e);
+}
+
 void ChatWidget::recountChatWidth() {
-	auto layout = (width() < st::adaptiveChatWideWidth)
+	const auto layout = (AyuSettings::getInstance().centerChat()
+		|| width() < st::adaptiveChatWideWidth)
 		? Window::Adaptive::ChatLayout::Normal
 		: Window::Adaptive::ChatLayout::Wide;
 	controller()->adaptive().setChatLayout(layout);
 }
 
 void ChatWidget::updateControlsGeometry() {
-	const auto contentWidth = width();
+	const auto tabsLeftSkip = _subsectionTabs
+		? _subsectionTabs->leftSkip()
+		: 0;
+	const auto layout = ComputeChatContentLayout(width(), tabsLeftSkip);
+	const auto radius = layout.margin ? st::chatContentRadius : 0;
+	const auto contentWidth = layout.margin ? layout.width : width();
+	const auto innerLeft = layout.margin
+		? myrtlrect(layout.left, 0, layout.width, 0).x()
+		: tabsLeftSkip;
+	const auto contentLeft = layout.margin ? innerLeft : 0;
+	if (_composeControlsWidth != contentWidth) {
+		_composeControlsWidth = contentWidth;
+		_composeControls->resizeToWidth(contentWidth);
+	}
 
 	const auto wasAtBottom = !_scroll->isHidden()
 		&& (_scroll->scrollTop() >= _scroll->scrollTopMax());
@@ -4931,25 +4973,28 @@ void ChatWidget::updateControlsGeometry() {
 		? base::make_optional(takeTopDelta() + _scrollTopDelta)
 		: 0;
 	_topBar->resizeToWidth(contentWidth);
-	_topBarShadow->resize(contentWidth, st::lineWidth);
-	const auto tabsLeftSkip = _subsectionTabs
-		? _subsectionTabs->leftSkip()
-		: 0;
+	_topBar->move(contentLeft, layout.margin);
+	RoundChatControl(_topBar.data(), radius);
+	_topBarShadow->resize(layout.margin ? 0 : width(), st::lineWidth);
 	const auto tabsBottomSkip = _subsectionTabs
 		? _subsectionTabs->bottomSkip()
 		: 0;
-	const auto innerWidth = contentWidth - tabsLeftSkip;
+	const auto innerWidth = layout.width;
 	const auto subsectionTabsTop = _topBar->bottomNoMargins();
 	const auto topControlsTop = subsectionTabsTop
 		+ (_subsectionTabs ? _subsectionTabs->topSkip() : 0);
-	_topControls->move(tabsLeftSkip, topControlsTop);
+	_topControls->move(innerLeft, topControlsTop);
 	_topControls->resizeToWidth(innerWidth);
 	const auto top = topControlsTop + _topControls->height();
 
-	auto bottom = height();
+	auto bottom = height() - layout.margin;
 	const auto bottomHeight = _bottom->contentHeight();
 	if (bottomHeight > 0) {
-		_bottom->setGeometry(0, bottom - bottomHeight, width(), bottomHeight);
+		_bottom->setGeometry(
+			contentLeft,
+			bottom - bottomHeight,
+			contentWidth,
+			bottomHeight);
 		bottom -= bottomHeight;
 	}
 	if (isChoosingTheme()) {
@@ -4975,7 +5020,7 @@ void ChatWidget::updateControlsGeometry() {
 				_keyboard->height(),
 				maxKbHeight);
 			_kbScroll->setGeometry(
-				0,
+				innerLeft,
 				bottom - kbHeight,
 				contentWidth,
 				kbHeight);
@@ -4994,12 +5039,13 @@ void ChatWidget::updateControlsGeometry() {
 	}
 	bottom -= tabsBottomSkip;
 
-	const auto scrollHeight = bottom - top;
+	const auto scrollHeight = std::max(bottom - top, 0);
 	const auto scrollSize = QSize(innerWidth, scrollHeight);
 	// A resize may show a top bar and nest a relayout that must win.
-	_composeControls->move(0, composeTop);
+	_composeControls->move(contentLeft, composeTop);
+	_composeControls->setCornerRadius(radius);
 	_composeControlsTop = composeTop;
-	_scroll->move(tabsLeftSkip, top);
+	_scroll->move(innerLeft, top);
 	if (_scroll->size() != scrollSize) {
 		_skipScrollEvent = true;
 		_scroll->resize(scrollSize);
@@ -5037,7 +5083,9 @@ void ChatWidget::updateControlsGeometry() {
 	_cornerButtons.updatePositions();
 	_pullToNext->updateGeometry();
 	if (_membersDropdown) {
-		_membersDropdown->moveToLeft(0, _topBar->height());
+		_membersDropdown->moveToLeft(
+			layout.margin ? layout.left : 0,
+			_topBar->bottomNoMargins());
 		_membersDropdown->setMaxHeight(countMembersDropdownHeightMax());
 	}
 }
@@ -5063,10 +5111,14 @@ QRect ChatWidget::suggestOptionsBarRect() const {
 	if (!_suggestOptions || _bottom->isButtonActive()) {
 		return QRect();
 	}
-	return QRect(
-		0,
-		_composeControlsTop - st::historyReplyHeight,
+	const auto layout = ComputeChatContentLayout(
 		width(),
+		_subsectionTabs ? _subsectionTabs->leftSkip() : 0);
+	const auto contentWidth = layout.margin ? layout.width : width();
+	return myrtlrect(
+		layout.margin ? layout.left : 0,
+		_composeControlsTop - st::historyReplyHeight,
+		contentWidth,
 		st::historyReplyHeight);
 }
 
@@ -5078,7 +5130,8 @@ void ChatWidget::paintEvent(QPaintEvent *e) {
 		return;
 	}
 
-	const auto aboveHeight = _topBar->height();
+	const auto centered = AyuSettings::getInstance().centerChat();
+	const auto aboveHeight = centered ? 0 : _topBar->height();
 	const auto bg = e->rect().intersected(
 		QRect(0, aboveHeight, width(), height() - aboveHeight));
 	paintChatBackground(this, _theme.get(), bg);
@@ -5086,8 +5139,9 @@ void ChatWidget::paintEvent(QPaintEvent *e) {
 	const auto bar = suggestOptionsBarRect();
 	if (!bar.isEmpty()) {
 		auto p = QPainter(this);
-		p.fillRect(myrtlrect(bar), st::historyReplyBg);
-		_suggestOptions->paintBar(p, bar.x(), bar.y(), width());
+		p.fillRect(bar, st::historyReplyBg);
+		p.translate(bar.x(), 0);
+		_suggestOptions->paintBar(p, 0, bar.y(), bar.width());
 	}
 }
 
@@ -6899,7 +6953,9 @@ void ChatWidget::searchRequested() {
 		controller()->searchInChat(_sublist);
 	} else if (mode() == Mode::History) {
 		controller()->searchInChat(_history);
-	} else if (!preventsClose(crl::guard(this, [=] { searchInTopic(); }))) {
+	} else if (!preventsClose(
+			crl::guard(this, [=] { searchInTopic(); }),
+			Window::SectionCloseReason::KeepSection)) {
 		searchInTopic();
 	}
 }
@@ -7009,7 +7065,7 @@ bool ChatWidget::searchInChatEmbedded(
 				doSetInnerFocus();
 			}, _composeSearch->lifetime());
 		});
-		if (!preventsClose(search)) {
+		if (!preventsClose(search, Window::SectionCloseReason::KeepSection)) {
 			search();
 		}
 		return true;

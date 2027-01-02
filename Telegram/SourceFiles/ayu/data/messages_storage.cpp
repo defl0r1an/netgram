@@ -11,6 +11,7 @@
 #include "ayu/utils/telegram_helpers.h"
 #include "base/unixtime.h"
 #include "data/data_forum_topic.h"
+#include "data/data_peer.h"
 #include "data/data_session.h"
 #include "history/history.h"
 #include "history/history_item.h"
@@ -85,6 +86,9 @@ void map(not_null<HistoryItem*> item, AyuMessageBase &message) {
 }
 
 void addEditedMessage(not_null<HistoryItem *> item) {
+	if (item->history()->peer->isSecretChat()) {
+		return;
+	}
 	EditedMessage message;
 	map(item, message);
 
@@ -96,6 +100,9 @@ void addEditedMessage(not_null<HistoryItem *> item) {
 }
 
 std::vector<AyuMessageBase> getEditedMessages(not_null<HistoryItem*> item, ID minId, ID maxId, int totalLimit) {
+	if (item->history()->peer->isSecretChat()) {
+		return {};
+	}
 	const ID userId = item->history()->owner().session().userId().bare & PeerId::kChatTypeMask;
 	const auto dialogId = getDialogIdFromPeer(item->history()->peer);
 	const auto msgId = item->id.bare;
@@ -104,6 +111,9 @@ std::vector<AyuMessageBase> getEditedMessages(not_null<HistoryItem*> item, ID mi
 }
 
 bool hasRevisions(not_null<HistoryItem*> item) {
+	if (item->history()->peer->isSecretChat()) {
+		return false;
+	}
 	const ID userId = item->history()->owner().session().userId().bare & PeerId::kChatTypeMask;
 	const auto dialogId = getDialogIdFromPeer(item->history()->peer);
 	const auto msgId = item->id.bare;
@@ -112,6 +122,9 @@ bool hasRevisions(not_null<HistoryItem*> item) {
 }
 
 void addDeletedMessage(not_null<HistoryItem*> item) {
+	if (item->history()->peer->isSecretChat()) {
+		return;
+	}
 	DeletedMessage message;
 	map(item, message);
 
@@ -124,6 +137,9 @@ void addDeletedMessage(not_null<HistoryItem*> item) {
 
 std::vector<AyuMessageBase>
 getDeletedMessages(not_null<PeerData*> peer, ID topicId, ID minId, ID maxId, int totalLimit, const QString &searchQuery) {
+	if (peer->isSecretChat()) {
+		return {};
+	}
 	const ID userId = peer->session().userId().bare & PeerId::kChatTypeMask;
 	return convertToBase(
 		AyuDatabase::getDeletedMessages(userId, getDialogIdFromPeer(peer), topicId, minId, maxId, totalLimit, searchQuery.toStdString()));

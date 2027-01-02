@@ -6,6 +6,8 @@
 // Copyright @Radolyn, 2026
 #include "ayu/ayu_settings.h"
 
+#include <algorithm>
+
 #include "lang_auto.h"
 #include "tray.h"
 #include "ayu/ayu_ui_settings.h"
@@ -541,7 +543,7 @@ void AyuSettings::validate() {
 	validateEnum(_showRepeatMessageInContextMenu, defaults._showRepeatMessageInContextMenu);
 	validateEnum(_showAddFilterInContextMenu, defaults._showAddFilterInContextMenu);
 
-	validateEnum(_translationProvider, defaults._translationProvider, 3);
+	validateEnum(_translationProvider, defaults._translationProvider, 4);
 	if ((_translationProvider.current() == TranslationProvider::Native)
 		&& !Platform::IsTranslateProviderAvailable()) {
 		_translationProvider = defaults._translationProvider.current();
@@ -550,6 +552,7 @@ void AyuSettings::validate() {
 
 	validateRange(_messageBubbleRadius, 0, 16, defaults._messageBubbleRadius);
 	validateRange(_wideMultiplier, 0.5, 4.0, defaults._wideMultiplier);
+	validateRange(_chatContentWidth, kMinChatContentWidth, kMaxChatContentWidth, defaults._chatContentWidth);
 	validateRange(_avatarCorners, 0, AyuUiSettings::kMaxAvatarCorners, defaults._avatarCorners);
 
 	const auto embeddedType = _messageShotSettings._embeddedThemeType.current();
@@ -1087,6 +1090,38 @@ void AyuSettings::setCrashReporting(bool val) {
 	save();
 }
 
+void AyuSettings::setShowMoneyInDrawer(bool val) {
+	if (_showMoneyInDrawer.current() == val) return;
+	_showMoneyInDrawer = val;
+	save();
+}
+
+void AyuSettings::setShowNewsInDrawer(bool val) {
+	if (_showNewsInDrawer.current() == val) return;
+	_showNewsInDrawer = val;
+	save();
+}
+
+void AyuSettings::setAutoRunWidgets(bool val) {
+	if (_autoRunWidgets.current() == val) return;
+	_autoRunWidgets = val;
+	save();
+}
+
+void AyuSettings::setCenterChat(bool value) {
+	if (_centerChat.current() != value) {
+		_centerChat = value;
+		save();
+	}
+}
+
+void AyuSettings::setChatContentWidth(int value) {
+	_chatContentWidth = std::clamp(
+		value,
+		kMinChatContentWidth,
+		kMaxChatContentWidth);
+}
+
 void AyuSettings::setAvatarCorners(int val) {
 	if (_avatarCorners.current() == val) return;
 	_avatarCorners = val;
@@ -1202,6 +1237,11 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"adaptiveCoverColor", s._adaptiveCoverColor.current()},
 		{"improveLinkPreviews", s._improveLinkPreviews.current()},
 		{"crashReporting", s._crashReporting.current()},
+		{"showMoneyInDrawer", s._showMoneyInDrawer.current()},
+		{"showNewsInDrawer", s._showNewsInDrawer.current()},
+		{"autoRunWidgets", s._autoRunWidgets.current()},
+		{"centerChat", s._centerChat.current()},
+		{"chatContentWidth", s._chatContentWidth.current()},
 		{"avatarCorners", s._avatarCorners.current()},
 		{"singleCornerRadius", s._singleCornerRadius.current()},
 		{"streamerMode", s._streamerMode.current()},
@@ -1307,6 +1347,11 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 	s._adaptiveCoverColor = j.value("adaptiveCoverColor", defaults._adaptiveCoverColor.current());
 	s._improveLinkPreviews = j.value("improveLinkPreviews", defaults._improveLinkPreviews.current());
 	s._crashReporting = j.value("crashReporting", defaults._crashReporting.current());
+	s._showMoneyInDrawer = j.value("showMoneyInDrawer", defaults._showMoneyInDrawer.current());
+	s._showNewsInDrawer = j.value("showNewsInDrawer", defaults._showNewsInDrawer.current());
+	s._autoRunWidgets = j.value("autoRunWidgets", defaults._autoRunWidgets.current());
+	s._centerChat = j.value("centerChat", defaults._centerChat.current());
+	s._chatContentWidth = j.value("chatContentWidth", defaults._chatContentWidth.current());
 	s._avatarCorners = j.value("avatarCorners", defaults._avatarCorners.current());
 	s._singleCornerRadius = j.value("singleCornerRadius", defaults._singleCornerRadius.current());
 	s._streamerMode = j.value("streamerMode", defaults._streamerMode.current());

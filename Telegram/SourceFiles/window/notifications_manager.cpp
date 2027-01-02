@@ -45,6 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/config/mtproto_config.h"
 #include "platform/platform_notifications_manager.h"
 #include "storage/storage_account.h"
+#include "window/notifications_emoji.h"
 #include "window/notifications_manager_default.h"
 #include "window/window_controller.h"
 #include "window/window_session_controller.h"
@@ -1398,7 +1399,8 @@ Manager::DisplayOptions Manager::getNotificationOptions(
 	result.hideNameAndPhoto = hideEverything
 		|| (view > Core::Settings::NotifyView::ShowName);
 	result.hideMessageText = hideEverything
-		|| (view > Core::Settings::NotifyView::ShowPreview);
+		|| (view > Core::Settings::NotifyView::ShowPreview)
+		|| (peer && peer->isSecretChat());
 	result.hideMarkAsRead = result.hideMessageText
 		|| (type != Data::ItemNotificationType::Message)
 		|| !item
@@ -1421,12 +1423,14 @@ TextWithEntities Manager::ComposeReactionEmoji(
 		not_null<Main::Session*> session,
 		const Data::ReactionId &reaction) {
 	if (const auto emoji = std::get_if<QString>(&reaction.data)) {
-		return TextWithEntities{ *emoji };
+		return TextWithEntities{ WithEmojiPresentation(*emoji) };
 	}
 	const auto id = v::get<DocumentId>(reaction.data);
 	const auto document = session->data().document(id);
 	const auto sticker = document->sticker();
-	const auto text = sticker ? sticker->alt : PlaceholderReactionText();
+	const auto text = sticker
+		? WithEmojiPresentation(sticker->alt)
+		: PlaceholderReactionText();
 	return TextWithEntities{
 		text,
 		{
@@ -1485,7 +1489,7 @@ TextWithEntities Manager::ComposeReactionNotification(
 				lt_reaction,
 				reactionWithEntities,
 				lt_emoji,
-				tr::marked(sticker->alt),
+				tr::marked(WithEmojiPresentation(sticker->alt)),
 				tr::marked);
 		}
 		return simple(tr::lng_reaction_document);

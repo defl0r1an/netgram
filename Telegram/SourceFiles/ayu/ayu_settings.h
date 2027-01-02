@@ -44,6 +44,7 @@ enum class TranslationProvider {
 	Google = 1,
 	Yandex = 2,
 	Native = 3,
+	Microsoft = 4,
 };
 
 enum class SendWithoutSoundOption {
@@ -75,6 +76,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(TranslationProvider, {
 	{TranslationProvider::Google, "google"},
 	{TranslationProvider::Yandex, "yandex"},
 	{TranslationProvider::Native, "native"},
+	{TranslationProvider::Microsoft, "microsoft"},
 })
 
 NLOHMANN_JSON_SERIALIZE_ENUM(SendWithoutSoundOption, {
@@ -252,6 +254,9 @@ void from_json(const nlohmann::json &j, MessageShotSettings &s);
 
 class AyuSettings {
 public:
+	static constexpr auto kMinChatContentWidth = 700;
+	static constexpr auto kMaxChatContentWidth = 1400;
+
 	AyuSettings(const AyuSettings &) = delete;
 	AyuSettings &operator=(const AyuSettings &) = delete;
 	AyuSettings(AyuSettings &&) noexcept = default;
@@ -336,6 +341,8 @@ public:
 	[[nodiscard]] bool showNewChannelInDrawer() const { return _showNewChannelInDrawer.current(); }
 	[[nodiscard]] bool showContactsInDrawer() const { return _showContactsInDrawer.current(); }
 	[[nodiscard]] bool showCallsInDrawer() const { return _showCallsInDrawer.current(); }
+	[[nodiscard]] bool showMoneyInDrawer() const { return _showMoneyInDrawer.current(); }
+	[[nodiscard]] bool showNewsInDrawer() const { return _showNewsInDrawer.current(); }
 	[[nodiscard]] bool showSavedMessagesInDrawer() const { return _showSavedMessagesInDrawer.current(); }
 	[[nodiscard]] bool showLReadToggleInDrawer() const { return _showLReadToggleInDrawer.current(); }
 	[[nodiscard]] bool showSReadToggleInDrawer() const { return _showSReadToggleInDrawer.current(); }
@@ -352,6 +359,7 @@ public:
 	[[nodiscard]] ChannelBottomButton channelBottomButton() const { return _channelBottomButton.current(); }
 	[[nodiscard]] bool quickAdminShortcuts() const { return _quickAdminShortcuts.current(); }
 	[[nodiscard]] bool disableGreetingSticker() const { return _disableGreetingSticker.current(); }
+	[[nodiscard]] bool autoRunWidgets() const { return _autoRunWidgets.current(); }
 	[[nodiscard]] PeerIdDisplay showPeerId() const { return _showPeerId.current(); }
 	[[nodiscard]] bool showMessageSeconds() const { return _showMessageSeconds.current(); }
 	[[nodiscard]] bool showMessageShot() const { return _showMessageShot.current(); }
@@ -364,6 +372,10 @@ public:
 	[[nodiscard]] bool adaptiveCoverColor() const { return _adaptiveCoverColor.current(); }
 	[[nodiscard]] bool improveLinkPreviews() const { return _improveLinkPreviews.current(); }
 	[[nodiscard]] bool crashReporting() const { return _crashReporting.current(); }
+	[[nodiscard]] bool centerChat() const { return _centerChat.current(); }
+	[[nodiscard]] int chatContentWidth() const { return _chatContentWidth.current(); }
+	[[nodiscard]] rpl::producer<bool> centerChatChanges() const { return _centerChat.changes(); }
+	[[nodiscard]] rpl::producer<int> chatContentWidthChanges() const { return _chatContentWidth.changes(); }
 	[[nodiscard]] int avatarCorners() const { return _avatarCorners.current(); }
 	[[nodiscard]] bool singleCornerRadius() const { return _singleCornerRadius.current(); }
 	[[nodiscard]] bool streamerMode() const { return _streamerMode.current(); }
@@ -424,6 +436,8 @@ public:
 	void setShowNewChannelInDrawer(bool val);
 	void setShowContactsInDrawer(bool val);
 	void setShowCallsInDrawer(bool val);
+	void setShowMoneyInDrawer(bool val);
+	void setShowNewsInDrawer(bool val);
 	void setShowSavedMessagesInDrawer(bool val);
 	void setShowLReadToggleInDrawer(bool val);
 	void setShowSReadToggleInDrawer(bool val);
@@ -440,6 +454,7 @@ public:
 	void setChannelBottomButton(ChannelBottomButton val);
 	void setQuickAdminShortcuts(bool val);
 	void setDisableGreetingSticker(bool val);
+	void setAutoRunWidgets(bool val);
 	void setShowPeerId(PeerIdDisplay val);
 	void setShowMessageSeconds(bool val);
 	void setShowMessageShot(bool val);
@@ -452,6 +467,8 @@ public:
 	void setAdaptiveCoverColor(bool val);
 	void setImproveLinkPreviews(bool val);
 	void setCrashReporting(bool val);
+	void setCenterChat(bool value);
+	void setChatContentWidth(int value);
 	void setAvatarCorners(int val);
 	void setSingleCornerRadius(bool val);
 	void setStreamerMode(bool val);
@@ -569,7 +586,11 @@ public:
 	[[nodiscard]] rpl::producer<bool> showContactsInDrawerValue() const { return _showContactsInDrawer.value(); }
 	[[nodiscard]] rpl::producer<bool> showContactsInDrawerChanges() const { return _showContactsInDrawer.changes(); }
 	[[nodiscard]] rpl::producer<bool> showCallsInDrawerValue() const { return _showCallsInDrawer.value(); }
+	[[nodiscard]] rpl::producer<bool> showMoneyInDrawerValue() const { return _showMoneyInDrawer.value(); }
+	[[nodiscard]] rpl::producer<bool> showNewsInDrawerValue() const { return _showNewsInDrawer.value(); }
 	[[nodiscard]] rpl::producer<bool> showCallsInDrawerChanges() const { return _showCallsInDrawer.changes(); }
+	[[nodiscard]] rpl::producer<bool> showMoneyInDrawerChanges() const { return _showMoneyInDrawer.changes(); }
+	[[nodiscard]] rpl::producer<bool> showNewsInDrawerChanges() const { return _showNewsInDrawer.changes(); }
 	[[nodiscard]] rpl::producer<bool> showSavedMessagesInDrawerValue() const { return _showSavedMessagesInDrawer.value(); }
 	[[nodiscard]] rpl::producer<bool> showSavedMessagesInDrawerChanges() const { return _showSavedMessagesInDrawer.changes(); }
 	[[nodiscard]] rpl::producer<bool> showLReadToggleInDrawerValue() const { return _showLReadToggleInDrawer.value(); }
@@ -601,7 +622,9 @@ public:
 	[[nodiscard]] rpl::producer<bool> quickAdminShortcutsValue() const { return _quickAdminShortcuts.value(); }
 	[[nodiscard]] rpl::producer<bool> quickAdminShortcutsChanges() const { return _quickAdminShortcuts.changes(); }
 	[[nodiscard]] rpl::producer<bool> disableGreetingStickerValue() const { return _disableGreetingSticker.value(); }
+	[[nodiscard]] rpl::producer<bool> autoRunWidgetsValue() const { return _autoRunWidgets.value(); }
 	[[nodiscard]] rpl::producer<bool> disableGreetingStickerChanges() const { return _disableGreetingSticker.changes(); }
+	[[nodiscard]] rpl::producer<bool> autoRunWidgetsChanges() const { return _autoRunWidgets.changes(); }
 	[[nodiscard]] rpl::producer<PeerIdDisplay> showPeerIdValue() const { return _showPeerId.value(); }
 	[[nodiscard]] rpl::producer<PeerIdDisplay> showPeerIdChanges() const { return _showPeerId.changes(); }
 	[[nodiscard]] rpl::producer<bool> showMessageSecondsValue() const { return _showMessageSeconds.value(); }
@@ -697,6 +720,8 @@ private:
 	rpl::variable<bool> _showNewChannelInDrawer = true;
 	rpl::variable<bool> _showContactsInDrawer = true;
 	rpl::variable<bool> _showCallsInDrawer = true;
+	rpl::variable<bool> _showMoneyInDrawer = true;
+	rpl::variable<bool> _showNewsInDrawer = true;
 	rpl::variable<bool> _showSavedMessagesInDrawer = true;
 	rpl::variable<bool> _showLReadToggleInDrawer = false;
 	rpl::variable<bool> _showSReadToggleInDrawer = true;
@@ -714,6 +739,7 @@ private:
 	rpl::variable<ChannelBottomButton> _channelBottomButton = ChannelBottomButton::DiscussWithFallback;
 	rpl::variable<bool> _quickAdminShortcuts = true;
 	rpl::variable<bool> _disableGreetingSticker = false;
+	rpl::variable<bool> _autoRunWidgets = false;
 	rpl::variable<PeerIdDisplay> _showPeerId = PeerIdDisplay::BotApi;
 	rpl::variable<bool> _showMessageSeconds = false;
 	rpl::variable<bool> _showMessageShot = true;
@@ -726,6 +752,8 @@ private:
 	rpl::variable<bool> _adaptiveCoverColor = true;
 	rpl::variable<bool> _improveLinkPreviews = false;
 	rpl::variable<bool> _crashReporting = true;
+	rpl::variable<bool> _centerChat = false;
+	rpl::variable<int> _chatContentWidth = 980;
 	rpl::variable<int> _avatarCorners = 23;
 	rpl::variable<bool> _singleCornerRadius = false;
 	rpl::variable<bool> _streamerMode = false;

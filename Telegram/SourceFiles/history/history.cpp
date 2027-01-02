@@ -80,11 +80,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
 #include "ui/painter.h" // remove when History::paintUserpic accepts QPainter
-#include "payments/payments_checkout_process.h"
 #include "core/crash_reports.h"
-#include "core/application.h"
-#include "base/options.h"
-#include "base/unixtime.h"
 #include "base/qt/qt_common_adapters.h"
 #include "styles/style_dialogs.h"
 
@@ -94,7 +90,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "window/notifications_manager.h"
 #include "window/window_session_controller.h"
-#include "styles/style_dialogs.h"
 
 #include <QtGui/QPainter>
 
@@ -297,7 +292,8 @@ void History::itemVanished(not_null<HistoryItem*> item) {
 	if (lastKeyboardId == item->id) {
 		clearLastKeyboard();
 	}
-	if ((!item->out() || item->isPost())
+	if (!_unreadCountSuppressed
+		&& (!item->out() || item->isPost())
 		&& item->unread(this)
 		&& unreadCount() > 0) {
 		setUnreadCount(unreadCount() - 1, item->id);
@@ -1825,10 +1821,13 @@ void History::newItemAdded(not_null<HistoryItem*> item, NewAddType type) {
 	}
 	if (item->out()) {
 		if (item->isFromScheduled() && unreadCountRefreshNeeded(item->id)) {
-			if (unreadCountKnown()) {
-				setUnreadCount(unreadCount() + 1);
-			} else if (!isForum()) {
-				owner().histories().requestDialogEntry(this);
+			if (!_unreadCountSuppressed) {
+				if (unreadCountKnown()) {
+					setUnreadCount(unreadCount() + 1);
+				} else if (!isForum()) {
+					auto &histories = owner().histories();
+					histories.requestDialogEntry(this);
+				}
 			}
 		} else {
 			destroyUnreadBar();
@@ -1841,10 +1840,13 @@ void History::newItemAdded(not_null<HistoryItem*> item, NewAddType type) {
 		}
 	} else {
 		if (item->unread(this)) {
-			if (unreadCountKnown()) {
-				setUnreadCount(unreadCount() + 1);
-			} else if (!isForum()) {
-				owner().histories().requestDialogEntry(this);
+			if (!_unreadCountSuppressed) {
+				if (unreadCountKnown()) {
+					setUnreadCount(unreadCount() + 1);
+				} else if (!isForum()) {
+					auto &histories = owner().histories();
+					histories.requestDialogEntry(this);
+				}
 			}
 		} else {
 			inboxRead(item);
@@ -2073,6 +2075,66 @@ void History::addCreatedOlderSlice(
 		}
 	}
 	addToSharedMedia(items);
+}
+
+void History::addCreatedOlderLocalSlice(
+		const std::vector<not_null<HistoryItem*>> &items) {
+	if (items.empty()) {
+		return;
+	}
+	for (const auto &item : items) {
+		Expects(item->history() == this);
+		Expects(item->isLocal());
+		Expects(!item->mainView());
+	}
+	startBuildingFrontBlock(int(items.size()));
+	for (const auto &item : items) {
+		addItemToBlock(item);
+	}
+	finishBuildingFrontBlock();
+}
+
+void History::addCreatedLocalMessage(not_null<HistoryItem*> item) {
+	Expects(item->history() == this);
+	Expects(item->isLocal());
+	Expects(!item->mainView());
+	addItemToBlock(item);
+	if (const auto last = lastMessage(); !last || item->id > last->id) {
+		setLastMessage(item);
+	}
+}
+
+void History::addCreatedLocalSliceBefore(
+		MsgId beforeId,
+		const std::vector<not_null<HistoryItem*>> &items) {
+	if (items.empty()) {
+		return;
+	}
+	for (const auto &item : items) {
+		Expects(item->history() == this);
+		Expects(item->isLocal());
+		Expects(!item->mainView());
+	}
+	auto blockIndex = -1;
+	auto itemIndex = -1;
+	for (auto i = 0, l = int(blocks.size()); i != l; ++i) {
+		const auto &messages = blocks[i]->messages;
+		for (auto j = 0, m = int(messages.size()); j != m; ++j) {
+			if (messages[j]->data()->id == beforeId) {
+				blockIndex = i;
+				itemIndex = j;
+				break;
+			}
+		}
+		if (blockIndex >= 0) {
+			break;
+		}
+	}
+	Expects(blockIndex >= 0);
+
+	for (auto i = 0, l = int(items.size()); i != l; ++i) {
+		addNewInTheMiddle(items[i], blockIndex, itemIndex + i);
+	}
 }
 
 void History::addNewerSlice(const QVector<MTPMessage> &slice) {
@@ -2516,6 +2578,10 @@ void History::setPendingReadTill(MsgId till) {
 	updateChatListEntry();
 }
 
+void History::setUnreadCountSuppressed(bool suppressed) {
+	_unreadCountSuppressed = suppressed;
+}
+
 void History::setUnreadCount(int newUnreadCount, MsgId removedId) {
 	Expects(folderKnown());
 
@@ -2689,6 +2755,15 @@ void History::clearFolder() {
 	setFolderPointer(nullptr);
 }
 
+void History::setupLocalOnlyEntry() {
+	clearFolder();
+	setLastServerMessage(nullptr);
+	if (!unreadCountKnown()) {
+		setUnreadCount(0);
+	}
+	_loadedAtBottom = true;
+}
+
 void History::setFolderPointer(Data::Folder *folder) {
 	if (_folder == folder) {
 		return;
@@ -2829,7 +2904,13 @@ void History::applyPinnedUpdate(const MTPDupdateDialogPinned &data) {
 
 TimeId History::adjustedChatListTimeId() const {
 	const auto hint = _topMessageHint ? _topMessageHint->date() : TimeId();
-	const auto result = std::max(chatListTimeId(), hint);
+	const auto result = std::max({
+		chatListTimeId(),
+		hint,
+		(peer->displayAsForum() || peer->amMonoforumAdmin())
+			? TimeId()
+			: voiceDraftDate(),
+	});
 	if (const auto channel = peer->asChannel()) {
 		if (channel->isCommunity()) {
 			if (const auto info = channel->communityInfo()) {
@@ -3146,10 +3227,16 @@ void History::refreshChatListNameSortKey() {
 }
 
 const base::flat_set<QString> &History::chatListNameWords() const {
+	if (const auto user = peer->secretChatUser()) {
+		return user->nameWords();
+	}
 	return peer->nameWords();
 }
 
 const base::flat_set<QChar> &History::chatListFirstLetters() const {
+	if (const auto user = peer->secretChatUser()) {
+		return user->nameFirstLetters();
+	}
 	return peer->nameFirstLetters();
 }
 
@@ -3651,6 +3738,10 @@ bool History::shouldBeInChatList() const {
 	} else if (const auto broadcast = peer->asChannel()
 		; broadcast && broadcast->inNews()) {
 		return false;
+	} else if (peer->isSecretChat()) {
+		return owner().chatsListLoaded()
+			|| (session().api().initialDialogs().current()
+				== ApiWrap::InitialDialogs::FirstPage);
 	} else if (isPinnedDialog(FilterId())) {
 		return true;
 	} else if (const auto channel = peer->asChannel()) {
@@ -4165,7 +4256,7 @@ void History::forumChanged(Data::Forum *old) {
 	} else {
 		_flags &= ~Flag::IsForum;
 	}
-	if (cloudDraft(MsgId(), PeerId())) {
+	if (cloudDraft(MsgId(), PeerId()) || voiceDraftDate()) {
 		updateChatListSortPosition();
 	}
 	_flags |= Flag::PendingAllItemsResize;
@@ -4204,7 +4295,7 @@ void History::monoforumChanged(Data::SavedMessages *old) {
 	} else {
 		_flags &= ~Flag::IsMonoforumAdmin;
 	}
-	if (cloudDraft(MsgId(), PeerId())) {
+	if (cloudDraft(MsgId(), PeerId()) || voiceDraftDate()) {
 		updateChatListSortPosition();
 	}
 	_flags |= Flag::PendingAllItemsResize;
@@ -4627,7 +4718,9 @@ bool History::nonEmptyCountMoreThan(int count) const {
 }
 
 bool History::hasOrphanMediaGroupPart() const {
-	if (loadedAtTop() || !loadedAtBottom()) {
+	if (peer->isSecretChat()) {
+		return false;
+	} else if (loadedAtTop() || !loadedAtBottom()) {
 		return false;
 	} else if (blocks.size() != 1) {
 		return false;

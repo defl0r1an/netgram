@@ -1,9 +1,9 @@
 # netgram dev releases use their CI build id, not Telegram's beta version bit:
 # keep BetaChannel 0 and no ".beta" suffix after upstream version bumps.
-AppVersion         7006000
+AppVersion         7006001
 AppVersionStrMajor 7.6
-AppVersionStrSmall 7.6.0
-AppVersionStr      7.6.0
+AppVersionStrSmall 7.6.1
+AppVersionStr      7.6.1
 BetaChannel        0
 AlphaVersion       0
-AppVersionOriginal 7.6.0
+AppVersionOriginal 7.6.1

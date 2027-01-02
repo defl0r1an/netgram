@@ -37,3 +37,4 @@ Telegram/SourceFiles/tests/test_netgram_760_cli.py
 Telegram/SourceFiles/tests/test_netgram_760_updater.py
 Telegram/SourceFiles/tests/test_media_view_action_router.py
 Telegram/SourceFiles/tests/test_video_like_media_viewer_controls.py
+Telegram/SourceFiles/tests/test_netgram_761.py

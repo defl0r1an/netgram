@@ -53,11 +53,12 @@ bool SendActivity(not_null<PeerData*> peer) {
 }
 
 bool SaveDeleted(not_null<PeerData*> peer) {
-	return Resolve(Get(peer).deleted, AyuSettings::getInstance().saveDeletedMessages());
+	return !peer->isSecretChat()
+		&& Resolve(Get(peer).deleted, AyuSettings::getInstance().saveDeletedMessages());
 }
 
 bool RetentionBlocked(not_null<PeerData*> peer) {
-	return Get(peer).deleted == Rule::Block;
+	return peer->isSecretChat() || (Get(peer).deleted == Rule::Block);
 }
 
 bool UseGlobalMediaRetention(not_null<PeerData*> peer) {

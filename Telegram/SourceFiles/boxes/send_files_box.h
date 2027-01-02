@@ -255,6 +255,7 @@ private:
 		Ui::SendFilesWay way,
 		bool silent = false) const;
 	void addMenuButton();
+	void editSecretTtl();
 	void applyBlockChanges();
 	void toggleSpoilers(bool enabled);
 	void setSendLargePhotos(bool enabled);
@@ -361,6 +362,7 @@ private:
 	SendFilesStash _stashCallback;
 	rpl::variable<uint64> _price = 0;
 	uint64 _priceOnHide = 0;
+	TimeId _secretTtl = 0;
 	std::unique_ptr<Ui::RpWidget> _priceTag;
 	QImage _priceTagBg;
 	bool _confirmed = false;

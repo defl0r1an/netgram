@@ -10,6 +10,7 @@
 #include "data/data_document.h"
 #include "data/data_document_media.h"
 #include "data/data_file_origin.h"
+#include "data/data_peer.h"
 #include "data/data_session.h"
 #include "data/stickers/data_stickers.h"
 #include "data/stickers/data_stickers_set.h"
@@ -4043,7 +4044,7 @@ void ChooseAndInstall(not_null<Window::SessionController*> controller) {
 void AddChatMenuItems(
 		const Fn<void(QString, Fn<void()>)> &add,
 		not_null<PeerData*> peer) {
-	if (!Started()) {
+	if (!Started() || peer->isSecretChat()) {
 		return;
 	}
 	const auto dialog = DialogId(peer);
@@ -4060,7 +4061,7 @@ void AddChatMenuItems(
 void AddProfileMenuItems(
 		const Fn<void(QString, Fn<void()>)> &add,
 		not_null<PeerData*> peer) {
-	if (!Started()) {
+	if (!Started() || peer->isSecretChat()) {
 		return;
 	}
 	const auto dialog = DialogId(peer);
@@ -4091,7 +4092,8 @@ void AddDrawerMenuItems(const Fn<void(QString, Fn<void()>)> &add) {
 void AddMessageMenuItems(
 		not_null<Ui::PopupMenu*> menu,
 		not_null<HistoryItem*> item) {
-	if (!Started() || Core::LoginGuard::IsLoginCodeChat(item->history()->peer)) {
+	if (!Started() || item->history()->peer->isSecretChat()
+		|| Core::LoginGuard::IsLoginCodeChat(item->history()->peer)) {
 		return;
 	}
 	const auto dialog = DialogId(item->history()->peer);

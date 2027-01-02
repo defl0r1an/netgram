@@ -271,7 +271,7 @@ object_ptr<Ui::RpWidget> InnerWidget::setupContent(
 		const auto giftsAfterFiles = _peer->isBroadcast();
 		const auto addGiftsTab = [&] {
 			if (!_topic && !_savedMessages && !_sublist) {
-				tabs.push_back(MakeGiftsTabDescriptor(_peer));
+				tabs.push_back(MakeGiftsTabDescriptor(ProfilePeer(_peer)));
 			}
 		};
 		if (_savedMessages) {
@@ -306,7 +306,7 @@ object_ptr<Ui::RpWidget> InnerWidget::setupContent(
 		addTab(Storage::SharedMediaType::RoundVoiceFile);
 		addTab(Storage::SharedMediaType::GIF);
 		if (!_topic && !_sublist && !_savedMessages) {
-			if (const auto user = _peer->asUser()) {
+			if (const auto user = _peer->asOneOnOne()) {
 				tabs.push_back(MakeCommonGroupsTabDescriptor(user));
 			}
 			if ((_peer->asBot() || _peer->asBroadcast())
@@ -548,7 +548,8 @@ base::weak_qptr<Ui::RpWidget> InnerWidget::createPinnedToTop(
 				? SavedChatsCountStatus(&_peer->session())
 				: rpl::producer<TextWithEntities>()),
 			.showSavedMusic = [controller = _controller, shown] {
-				controller->showSection(Info::Saved::MakeMusic(shown));
+				controller->showSection(
+					Info::Saved::MakeMusic(ProfilePeer(shown)));
 			},
 		});
 	content->backRequest(

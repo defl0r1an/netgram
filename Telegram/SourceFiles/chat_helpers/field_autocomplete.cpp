@@ -433,7 +433,8 @@ void FieldAutocomplete::showFiltered(
 	updateFiltered(resetScroll);
 }
 
-void FieldAutocomplete::showStickers(EmojiPtr emoji) {
+void FieldAutocomplete::showStickers(EmojiPtr emoji, bool localOnly) {
+	_localStickersOnly = localOnly;
 	const auto resetScroll = (_emoji != emoji);
 	if (resetScroll || emoji) {
 		_emoji = emoji;
@@ -469,7 +470,12 @@ bool FieldAutocomplete::clearFilteredBotCommands() {
 
 FieldAutocomplete::StickerRows FieldAutocomplete::getStickerSuggestions() {
 	const auto data = &_session->data().stickers();
-	const auto list = data->getListByEmoji({ _emoji }, _stickersSeed);
+	const auto list = data->getListByEmoji(
+		{ _emoji },
+		_stickersSeed,
+		_localStickersOnly
+			? Data::Stickers::EmojiSuggestions::Local
+			: Data::Stickers::EmojiSuggestions::Default);
 	const auto &settings = AyuSettings::getInstance();
 	auto result = ranges::views::all(
 		list
@@ -2128,12 +2134,12 @@ void InitFieldAutocomplete(
 			auto length = 0;
 			if (const auto emoji = Ui::Emoji::Find(text, &length)) {
 				if (text.size() <= length) {
-					raw->showStickers(emoji);
+					raw->showStickers(emoji, peer->isSecretChat());
 					return;
 				}
 			}
 		}
-		raw->showStickers(nullptr);
+		raw->showStickers(nullptr, peer->isSecretChat());
 	};
 
 	raw->refreshRequests(

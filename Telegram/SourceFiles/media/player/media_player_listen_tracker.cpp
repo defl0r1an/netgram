@@ -42,7 +42,10 @@ MusicListenTracker::MusicListenTracker()
 
 void MusicListenTracker::update(const TrackState &state) {
 	const auto document = state.id.audio();
-	if (!document || !document->isSong()) {
+	if (!document
+		|| !document->isSong()
+		|| document->isSecretFile()
+		|| peerIsSecretChat(state.id.contextId().peer)) {
 		finalize();
 		return;
 	}

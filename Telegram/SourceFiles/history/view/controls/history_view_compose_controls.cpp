@@ -70,6 +70,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_poll.h"
 #include "data/data_premium_limits.h" // Data::PremiumLimits.
 #include "data/data_saved_sublist.h"
+#include "data/data_secret_chat.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "data/data_web_page.h"
@@ -153,6 +154,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_layers.h"
 
 // netgram includes
+#include "history/view/history_view_chat_layout.h"
 #include "data/data_ai_compose_tones.h"
 #include "ayu/ayu_settings.h"
 
@@ -580,7 +582,9 @@ void FieldHeader::init() {
 							.messageId = _editMsgId.current()
 						});
 					}
-				} else if (reply && (e->modifiers() & Qt::ControlModifier)) {
+				} else if (reply
+					&& (peerIsSecretChat(reply.messageId.peer)
+						|| (e->modifiers() & Qt::ControlModifier))) {
 					_jumpToItemRequests.fire_copy(reply);
 				} else if (reply || readyToForward()) {
 					_editOptionsRequests.fire({});
@@ -1101,7 +1105,11 @@ void FieldHeader::replyToMessage(FullReplyTo id) {
 	if (item && IsAnchoredEphemeral(item)) {
 		id = {};
 	}
-	id.monoforumPeerId = 0;
+	if (peerIsSecretChat(id.messageId.peer)) {
+		id = { .messageId = id.messageId };
+	} else {
+		id.monoforumPeerId = 0;
+	}
 	_replyTo = id;
 }
 
@@ -1354,6 +1362,9 @@ ComposeControls::ComposeControls(
 , _gifCaptionRequested(std::move(descriptor.gifCaptionRequested))
 , _saveDraftTimer([=] { saveDraft(); })
 , _saveCloudDraftTimer([=] { saveCloudDraft(); }) {
+	if (descriptor.section) {
+		_voiceRecordBar->bindToSection(descriptor.section);
+	}
 	if (_st.radius > 0) {
 		_backgroundRect.emplace(_st.radius, _st.bg);
 	}
@@ -1633,10 +1644,10 @@ void ComposeControls::setHistory(SetHistoryArgs &&args) {
 	_historyLifetime.destroy();
 	_header->setHistory(args);
 	trackThreadFieldVisibility();
-	registerDraftSource();
 	_selector->setCurrentPeer(history ? history->peer.get() : nullptr);
 	initFieldAutocomplete();
 	initWebpageProcess();
+	registerDraftSource();
 	initWriteRestriction();
 	initForwardProcess();
 	updateBotCommandShown();
@@ -1655,6 +1666,14 @@ void ComposeControls::setHistory(SetHistoryArgs &&args) {
 		return;
 	}
 	const auto peer = _history->peer;
+	if (peer->isSecretChat()) {
+		session().local().secretDraftFlushRequests(
+		) | rpl::on_next([=] {
+			if (_saveDraftStart && _draftWriter.writes(draftBinding())) {
+				writeDrafts();
+			}
+		}, _historyLifetime);
+	}
 	initSendAsButton(peer, args.videoStream);
 	if (peer->isChat() && peer->asChat()->noParticipantInfo()) {
 		session().api().requestFullPeer(peer);
@@ -1839,6 +1858,10 @@ void ComposeControls::resizeToWidth(int width) {
 		_writeRestricted->resizeToWidth(width);
 	}
 	updateHeight();
+}
+
+void ComposeControls::setCornerRadius(int radius) {
+	RoundChatControl(_wrap.get(), radius);
 }
 
 void ComposeControls::setAutocompleteBoundingRect(QRect rect) {
@@ -2597,6 +2620,9 @@ void ComposeControls::showFinished() {
 	}
 	_expand->raise();
 	_discardRichDraft->raise();
+	if (_history && !_wrap->isHidden() && !_isInlineBot) {
+		_voiceRecordBar->restoreVoiceDraft();
+	}
 	_voiceRecordBar->orderControls();
 }
 
@@ -3842,7 +3868,7 @@ void ComposeControls::fieldChanged() {
 		&& !_giftToUser->isHidden();
 	const auto silentVisible = _silent && !_silent->isHidden();
 	const auto scheduledVisible = _scheduled && !_scheduled->isHidden();
-	const auto ttlVisible = _ttlInfo && _ttlInfo->isVisible();
+	const auto ttlVisible = _ttlInfo && !_ttlInfo->isHidden();
 	updateSendButtonType();
 	_hasSendText = _field->isVisible() && HasSendText(_field);
 	_fieldCharsCountManager.setCount(Controls::CountMessageCharacters(_field));
@@ -3853,8 +3879,6 @@ void ComposeControls::fieldChanged() {
 	const auto hideExtra = hideExtraButtons()
 		|| isEditingMessage()
 		|| textExceedsMaxSize();
-	const auto ttlAllowed = AyuSettings::getInstance()
-		.showAutoDeleteButtonInMessageField();
 	const auto refreshControls = commandShown
 		|| menuRefreshed
 		|| likeShown
@@ -3863,7 +3887,7 @@ void ComposeControls::fieldChanged() {
 			&& !hideExtra))
 		|| (silentVisible != (_silent && !hideExtra))
 		|| (scheduledVisible != (_scheduled && !hideExtra))
-		|| (ttlVisible != (_ttlInfo && !hideExtra && ttlAllowed));
+		|| (ttlVisible != showMessagesTTL(hideExtra));
 	if (refreshControls) {
 		updateControlsVisibility();
 		updateControlsGeometry(_wrap->size());
@@ -4328,7 +4352,7 @@ void ComposeControls::applyDraft(FieldHistoryAction fieldHistoryAction) {
 		_header->editMessage({}, {});
 		if (_preview) {
 			_preview->apply({ .removed = true });
-			_preview->setDisabled(false);
+			_preview->setDisabled(!_features.webpagePreview);
 		}
 		_canReplaceMedia = _canAddMedia = false;
 		_photoEditMedia = nullptr;
@@ -4345,7 +4369,7 @@ void ComposeControls::applyDraft(FieldHistoryAction fieldHistoryAction) {
 		_header->editMessage({}, {});
 		if (_preview) {
 			_preview->apply({ .removed = true });
-			_preview->setDisabled(false);
+			_preview->setDisabled(!_features.webpagePreview);
 		}
 		_canReplaceMedia = _canAddMedia = false;
 		_photoEditMedia = nullptr;
@@ -4361,7 +4385,7 @@ void ComposeControls::applyDraft(FieldHistoryAction fieldHistoryAction) {
 		_header->replyToMessage({});
 		if (_preview) {
 			_preview->apply({ .removed = true });
-			_preview->setDisabled(false);
+			_preview->setDisabled(!_features.webpagePreview);
 		}
 		_canReplaceMedia = _canAddMedia = false;
 		_photoEditMedia = nullptr;
@@ -4380,7 +4404,7 @@ void ComposeControls::applyDraft(FieldHistoryAction fieldHistoryAction) {
 	}
 	draft->cursor.applyTo(_field);
 	_textUpdateEvents = TextUpdateEvent::SaveDraft | TextUpdateEvent::SendTyping;
-	if (_preview) {
+	if (_preview && _features.webpagePreview) {
 		_preview->apply(draft->webpage, draft != editDraft);
 	}
 
@@ -4423,7 +4447,9 @@ void ComposeControls::applyDraft(FieldHistoryAction fieldHistoryAction) {
 					suggest,
 					_photoEditMedia || canEditVideo);
 				if (_preview) {
-					_preview->setDisabled(media && !media->webpage());
+					_preview->setDisabled(
+						(media && !media->webpage())
+						|| !_features.webpagePreview);
 				}
 				return true;
 			}
@@ -4457,7 +4483,7 @@ void ComposeControls::applyDraft(FieldHistoryAction fieldHistoryAction) {
 		}
 		_header->editMessage({}, {});
 		if (_preview) {
-			_preview->setDisabled(false);
+			_preview->setDisabled(!_features.webpagePreview);
 		}
 		if (_draftWriter.take(draftBinding(), true)) {
 			registerDraftSource();
@@ -4499,6 +4525,12 @@ void ComposeControls::initTabbedSelector() {
 	});
 
 	const auto wrap = _wrap.get();
+
+	_selector->bindKeyboardShortcut(_field, [=] {
+		if (_tabbedPanel && _tabbedSelectorToggle->isVisible()) {
+			_tabbedPanel->showAnimated();
+		}
+	});
 
 	base::install_event_filter(wrap, _selector, [=](not_null<QEvent*> e) {
 		if (_tabbedPanel && e->type() == QEvent::ParentChange) {
@@ -4994,15 +5026,20 @@ void ComposeControls::initVoiceRecordBar() {
 		updateExpandButtonVisibility();
 	}, _recordingStateLifetime);
 
-	_voiceRecordBar->setRecordingCallbacks([=] {
-		return _history ? _history->peer.get() : nullptr;
-	}, [=] {
-		return _sendActionFactory
-			? _sendActionFactory().replyTo.messageId
-			: FullMsgId();
-	}, [=] {
-		return _showSlowmodeError && _showSlowmodeError();
-	});
+	_voiceRecordBar->setRecordingCallbacks(
+		[=] { return _history ? _history->peer.get() : nullptr; },
+		[=] {
+			return _sendActionFactory
+				? _sendActionFactory().replyTo.messageId
+				: FullMsgId();
+		},
+		[=] {
+			return (_features.recordMediaMessage
+				&& !bypassNormalDraftHandling())
+				? draftKeyCurrent()
+				: Data::DraftKey::None();
+		},
+		[=] { return _showSlowmodeError && _showSlowmodeError(); });
 
 	_voiceRecordBar->setTTLFilter([=] {
 		if (_mode == Mode::Scheduled) {
@@ -5082,6 +5119,7 @@ void ComposeControls::initVoiceRecordBar() {
 			: Data::DraftKey::None();
 		return Controls::CanSendLiveText(_show, _history, key, _field);
 	}) | rpl::on_next([=](const QString &text) {
+		_voiceRecordBar->discardVoiceDraft();
 		_voiceRecordBar->dismiss();
 		setText({ text });
 		_sendCustomRequests.fire({});
@@ -5130,6 +5168,7 @@ void ComposeControls::initVoiceRecordBar() {
 			&& _field
 			&& _field->isVisible()
 			&& Data::CanSendTexts(_history->peer, !_topicRootId)
+			&& !_history->peer->isSecretChat()
 			&& request->check(Command::ComposeAiApplyInPlace, 1)
 			&& request->handle([=] {
 				triggerAiApplyInPlace();
@@ -5141,7 +5180,8 @@ void ComposeControls::initVoiceRecordBar() {
 				showRichEditor();
 				return true;
 			});
-		_preview
+		_features.webpagePreview
+			&& _preview
 			&& (_previewShown
 				|| _preview->draft().removed
 				|| _preview->disabled())
@@ -5249,6 +5289,24 @@ void ComposeControls::showRichEditor() {
 					cancelEditMessage();
 				}));
 		}
+		return;
+	}
+	if (_history->peer->isSecretChat()) {
+		const auto original = getTextWithAppliedMarkdown();
+		Iv::Editor::ShowComposeBox(
+			_regularWindow,
+			_history->peer,
+			_sendActionFactory(),
+			sendMenuDetails(),
+			original,
+			nullptr,
+			{
+				.submitted = crl::guard(_wrap.get(), [=] {
+					if (getTextWithAppliedMarkdown() == original) {
+						clear();
+					}
+				}),
+			});
 		return;
 	}
 	if (_mode == Mode::Scheduled) {
@@ -5553,7 +5611,8 @@ SendMenu::Details ComposeControls::sendButtonMenuDetails() const {
 	if (!hasSendableContent() && !_previewShown) {
 		result.effectAllowed = false;
 	}
-	if (result.type != SendMenu::Type::Disabled) {
+	if (result.type != SendMenu::Type::Disabled
+		&& !_history->peer->isSecretChat()) {
 		result.aiCompose = _aiRewrite->menuState();
 	}
 	return result;
@@ -5700,11 +5759,7 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 				: 0)
 			- (_botKeyboardShow ? _botKeyboardShow->width() : 0)
 			- (_botKeyboardHide ? _botKeyboardHide->width() : 0)
-			- ((_ttlInfo
-				&& !_ttlInfo->isHidden()
-				&& settings.showAutoDeleteButtonInMessageField())
-				? _ttlInfo->width()
-				: 0)
+			- ((_ttlInfo && !_ttlInfo->isHidden()) ? _ttlInfo->width() : 0)
 			- (_starsReaction
 				? (_st.starsSkip + _starsReaction->width())
 				: 0));
@@ -5830,7 +5885,7 @@ void ComposeControls::updateControlsGeometry(QSize size) {
 			right += _scheduled->width();
 		}
 	}
-	if (_ttlInfo && settings.showAutoDeleteButtonInMessageField()) {
+	if (_ttlInfo) {
 		_ttlInfo->move(size.width() - right - _ttlInfo->width(), buttonsTop);
 		if (!_ttlInfo->isHidden()) {
 			right += _ttlInfo->width();
@@ -5896,6 +5951,9 @@ void ComposeControls::updateControlsVisibility() {
 	if (_editStars) {
 		_editStars->show();
 	}
+	if (_ttlInfo) {
+		_ttlInfo->setVisible(showMessagesTTL(hide));
+	}
 	if (_sendAs) {
 		_sendAs->show();
 	}
@@ -5924,10 +5982,6 @@ void ComposeControls::updateControlsVisibility() {
 		_starsReaction->show();
 	}
 	SWITCH_BUTTON(_tabbedSelectorToggle, settings.showEmojiButtonInMessageField() && !_botKeyboardHide);
-	if (_ttlInfo) {
-		_ttlInfo->setVisible(
-			!hide && settings.showAutoDeleteButtonInMessageField());
-	}
 	updateAiButtonVisibility();
 	updateSendAsFileVisibility();
 	updateExpandButtonVisibility();
@@ -5955,7 +6009,9 @@ bool ComposeControls::canShowRichEditor() const {
 		? _history->owner().message(_header->editMsgId())
 		: nullptr;
 	const auto media = item ? item->media() : nullptr;
-	const auto composeEligible = (_mode == Mode::Scheduled)
+	const auto secret = _history && _history->peer->isSecretChat();
+	const auto composeEligible = secret
+		|| (_mode == Mode::Scheduled)
 		|| ((_mode == Mode::Normal) && hasRichDraftThreadScope())
 		|| isShortcutComposeEligible()
 		|| isWelcomeComposeEligible();
@@ -5970,7 +6026,7 @@ bool ComposeControls::canShowRichEditor() const {
 		&& (composeEligible || isEditingMessage())
 		&& !textExceedsMaxSize()
 		&& !(media && !media->webpage())
-		&& Iv::Editor::CanAuthorRichMessages(&_show->session());
+		&& (secret || Iv::Editor::CanAuthorRichMessages(&_show->session()));
 }
 
 void ComposeControls::updateExpandButtonVisibility() {
@@ -6023,6 +6079,9 @@ bool ComposeControls::updateLikeShown() {
 }
 
 void ComposeControls::showAiComposeBox() {
+	if (!_history || _history->peer->isSecretChat()) {
+		return;
+	}
 	const auto text = prepareTextForEditMsg();
 	if (text.text.isEmpty()) {
 		return;
@@ -6095,6 +6154,7 @@ bool ComposeControls::canSendAiComposeDirect() const {
 
 bool ComposeControls::hasEnoughLinesForAi() const {
 	return _history
+		&& !_history->peer->isSecretChat()
 		&& !_recording.current()
 		&& Ui::HasEnoughLinesForAi(&session(), _field);
 }
@@ -6249,24 +6309,36 @@ void ComposeControls::updateOuterGeometry(QRect rect) {
 	}
 }
 
+bool ComposeControls::showMessagesTTL(bool hideExtra) const {
+	return _ttlInfo && (_ttlInfo->peer()->isSecretChat()
+		|| (!hideExtra && AyuSettings::getInstance()
+			.showAutoDeleteButtonInMessageField()));
+}
+
 void ComposeControls::updateMessagesTTLShown() {
 	const auto peer = _history ? _history->peer.get() : nullptr;
+	const auto secret = peer ? peer->asSecretChat() : nullptr;
 	const auto shown = _features.ttlInfo
 		&& peer
-		&& (peer->messagesTTL() > 0);
-	if (!shown && _ttlInfo) {
+		&& (secret
+			? (secret->state() == SecretChatState::Ready)
+			: (peer->messagesTTL() > 0));
+	if (!shown) {
+		if (!_ttlInfo) {
+			return;
+		}
 		_ttlInfo = nullptr;
-		updateControlsVisibility();
-		updateControlsGeometry(_wrap->size());
-	} else if (shown && !_ttlInfo) {
+	} else if (!_ttlInfo || _ttlInfo->peer() != peer) {
 		_ttlInfo = std::make_unique<Controls::TTLButton>(
 			_wrap.get(),
 			_show,
 			peer);
 		orderControls();
-		updateControlsVisibility();
-		updateControlsGeometry(_wrap->size());
+	} else if (!secret) {
+		return;
 	}
+	updateControlsVisibility();
+	updateControlsGeometry(_wrap->size());
 }
 
 void ComposeControls::refreshSendGiftToggle() {
@@ -6653,7 +6725,7 @@ void ComposeControls::cancelEditMessage() {
 	updateReplaceMediaButton();
 	_header->editMessage({}, {});
 	if (_preview) {
-		_preview->setDisabled(false);
+		_preview->setDisabled(!_features.webpagePreview);
 	}
 	_history->clearDraft(draftKey(DraftType::Edit));
 	if (wasEditing && _preview && _preview->draft().manual) {
@@ -6822,6 +6894,9 @@ void ComposeControls::initWebpageProcess() {
 	_preview = std::make_unique<Controls::WebpageProcessor>(
 		_history,
 		_field);
+	if (!_features.webpagePreview) {
+		_preview->setDisabled(true);
+	}
 
 	_preview->parsedValue(
 	) | rpl::on_next([=](Controls::WebpageParsed parsed) {
@@ -6849,6 +6924,7 @@ void ComposeControls::initWebpageProcess() {
 			_preview->checkNow(false);
 			updateFieldPlaceholder();
 			updateSendButtonType();
+			updateMessagesTTLShown();
 		}
 		if (flags & Data::PeerUpdate::Flag::Notifications) {
 			updateSilentBroadcast();
@@ -7063,14 +7139,6 @@ Ui::RpWidget *ComposeControls::likeAnimationTarget() const {
 
 int ComposeControls::fieldCharacterCount() const {
 	return _fieldCharsCountManager.count();
-}
-
-bool ComposeControls::preventsClose(Fn<void()> &&continueCallback) const {
-	if (_voiceRecordBar->isActive()) {
-		_voiceRecordBar->showDiscardBox(std::move(continueCallback));
-		return true;
-	}
-	return false;
 }
 
 bool ComposeControls::hasSilentBroadcastToggle() const {

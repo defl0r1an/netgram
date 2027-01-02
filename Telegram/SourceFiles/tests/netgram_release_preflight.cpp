@@ -32,6 +32,8 @@
 #include "core/cli/cli_parser.h"
 #include "core/cli/cli_restart.h"
 #include "data/data_channel.h"
+#include "data/data_secret_chat.h"
+#include "history/view/history_view_chat_layout.h"
 #include "data/data_forum.h"
 #include "data/data_forum_topic.h"
 #include "data/data_session.h"
@@ -392,6 +394,46 @@ void SetupScenario(not_null<Runner*> runner) {
 			const auto channel = session.data().channel(ChannelId(191048));
 			channel->setFlags(ChannelDataFlag::Forum | ChannelDataFlag::Left);
 			const auto forum = channel->forum();
+			{
+				const auto secret = session.data().secretChat(SecretChatId(191052));
+				Check(secret->isSecretChat()
+					&& !Netgram::Privacy::SaveDeleted(secret)
+					&& Netgram::Privacy::RetentionBlocked(secret)
+					&& !Netgram::Privacy::UseGlobalMediaRetention(secret)
+					&& !Netgram::Plugins::DialogId(secret)
+					&& Netgram::Plugins::DialogId(channel) != 0,
+					u"secret chats: excluded from history retention and plugin IDs"_q);
+			}
+			{
+				auto &prefs = AyuSettings::getInstance();
+				const auto first = (phase == u"hide"_q);
+				Check(!prefs.autoRunWidgets()
+					&& prefs.showMoneyInDrawer() == first
+					&& prefs.showNewsInDrawer() == first
+					&& prefs.centerChat() != first
+					&& prefs.chatContentWidth() == (first ? 980 : 910),
+					u"layout: preferences and widget consent after startup"_q);
+				prefs.setCenterChat(true);
+				prefs.setChatContentWidth(1500);
+				Check(prefs.chatContentWidth() == AyuSettings::kMaxChatContentWidth,
+					u"layout: clamp maximum conversation width"_q);
+				prefs.setChatContentWidth(910);
+				const auto wide = HistoryView::ComputeChatContentLayout(5600, 40);
+				const auto narrow = HistoryView::ComputeChatContentLayout(360, 40);
+				Check(wide.width == style::ConvertScale(910)
+					&& wide.left == 40 + (5560 - wide.width) / 2
+					&& narrow.left == 40 + narrow.margin
+					&& narrow.width == 320 - 2 * narrow.margin
+					&& narrow.margin > 0,
+					u"layout: centered wide and narrow conversations"_q);
+				prefs.setShowMoneyInDrawer(!first);
+				prefs.setShowNewsInDrawer(!first);
+				if (!first) {
+					prefs.setCenterChat(false);
+					prefs.setChatContentWidth(980);
+				}
+				AyuSettings::save();
+			}
 			{
 				using namespace Netgram::Privacy;
 				using Api::FeedAction;

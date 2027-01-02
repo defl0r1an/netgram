@@ -26,6 +26,7 @@
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
+#include "styles/style_wallet.h"
 #include "ui/painter.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/padding_wrap.h"
@@ -206,6 +207,33 @@ void BuildAppearance(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	});
 
 	ayu.addSettingToggle({
+		.id = u"ayu/centerChat"_q,
+		.title = tr::ayu_CenterChat(),
+		.getter = &AyuSettings::centerChat,
+		.setter = &AyuSettings::setCenterChat,
+	});
+	ayu.addSlider({
+		.id = u"ayu/chatContentWidth"_q,
+		.title = tr::ayu_ChatContentWidth(),
+		.steps = AyuSettings::kMaxChatContentWidth
+			- AyuSettings::kMinChatContentWidth + 1,
+		.current = settings->chatContentWidth(),
+		.indexToValue = [](int index) {
+			return AyuSettings::kMinChatContentWidth + index;
+		},
+		.onChanged = [=](int value) {
+			settings->setChatContentWidth(value);
+		},
+		.onFinalChanged = [=](int value) {
+			settings->setChatContentWidth(value);
+			AyuSettings::save();
+		},
+		.formatLabel = [](int value) {
+			return QString::number(value);
+		},
+	});
+
+	ayu.addSettingToggle({
 		.id = u"ayu/materialSwitches"_q,
 		.altIds = { u"ayu/newSwitchStyle"_q },
 		.title = tr::ayu_MaterialSwitches(),
@@ -339,6 +367,20 @@ void BuildDrawerElements(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		.getter = &AyuSettings::showCallsInDrawer,
 		.setter = &AyuSettings::setShowCallsInDrawer,
 		.icon = { &st::menuIconPhone },
+	});
+	ayu.addSettingToggle({
+		.id = u"ayu/showMoneyInDrawer"_q,
+		.title = tr::lng_wallet_menu(),
+		.getter = &AyuSettings::showMoneyInDrawer,
+		.setter = &AyuSettings::setShowMoneyInDrawer,
+		.icon = { &st::walletMenuIcon },
+	});
+	ayu.addSettingToggle({
+		.id = u"ayu/showNewsInDrawer"_q,
+		.title = tr::lng_menu_news(),
+		.getter = &AyuSettings::showNewsInDrawer,
+		.setter = &AyuSettings::setShowNewsInDrawer,
+		.icon = { &st::menuIconNews },
 	});
 	ayu.addSettingToggle({
 		.id = u"ayu/showSavedMessagesInDrawer"_q,

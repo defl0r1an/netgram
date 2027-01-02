@@ -32,6 +32,10 @@
 #include "styles/style_layers.h"
 #include "ui/painter.h"
 #include "ui/chat/chat_theme.h"
+#include "mainwidget.h"
+#include "mainwindow.h"
+
+#include <cmath>
 #include "ui/effects/path_shift_gradient.h"
 #include "ui/layers/box_content.h"
 #include "window/themes/window_theme.h"
@@ -203,6 +207,113 @@ QColor makeDefaultBackgroundColor() {
 	return st::boxBg->c.darker(110);
 }
 
+namespace {
+
+[[nodiscard]] QImage renderPatternBackground(
+		const Ui::ChatThemeBackground &background,
+		QSize area,
+		int tileSize) {
+	const auto ratio = style::DevicePixelRatio();
+	const auto &gradient = background.gradientForFill;
+	auto result = gradient.isNull()
+		? QImage(area * ratio, QImage::Format_ARGB32_Premultiplied)
+		: gradient.scaled(
+			area * ratio,
+			Qt::IgnoreAspectRatio,
+			Qt::SmoothTransformation).convertToFormat(
+				QImage::Format_ARGB32_Premultiplied);
+	if (gradient.isNull()) {
+		result.fill(Qt::transparent);
+	}
+	result.setDevicePixelRatio(ratio);
+	if (background.prepared.isNull()) {
+		return result;
+	}
+
+	auto p = QPainter(&result);
+	if (!gradient.isNull()) {
+		if (background.patternOpacity >= 0.) {
+			p.setCompositionMode(QPainter::CompositionMode_SoftLight);
+			p.setOpacity(background.patternOpacity);
+		} else {
+			p.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+		}
+	}
+	auto tile = background.prepared.scaled(
+		tileSize * ratio,
+		tileSize * ratio,
+		Qt::KeepAspectRatio,
+		Qt::SmoothTransformation);
+	if (tile.isNull()) {
+		p.end();
+		return result;
+	}
+	tile.setDevicePixelRatio(ratio);
+	const auto w = tile.width() / float64(ratio);
+	const auto h = tile.height() / float64(ratio);
+	const auto cx = int(std::ceil(area.width() / w));
+	const auto cols = ((cx / 2) * 2) + 1;
+	const auto rows = int(std::ceil(area.height() / h));
+	const auto xshift = (area.width() - cols * w) / 2.;
+	for (auto y = 0; y != rows; ++y) {
+		for (auto x = 0; x != cols; ++x) {
+			p.drawImage(QPointF(xshift + x * w, y * h), tile);
+		}
+	}
+	if (!gradient.isNull()
+		&& background.patternOpacity < 0.
+		&& background.patternOpacity > -1.) {
+		p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+		p.setOpacity(1. + background.patternOpacity);
+		p.fillRect(QRect(QPoint(), area), Qt::black);
+	}
+	p.end();
+	return result;
+}
+
+} // namespace
+
+[[nodiscard]] static QImage renderBackground(
+		not_null<Window::SessionController*> controller,
+		QSize size) {
+	const auto background = getPersistedBackground().value_or(
+		controller->currentChatTheme()->background());
+	auto result = QImage(
+		size * style::DevicePixelRatio(),
+		QImage::Format_ARGB32_Premultiplied);
+	result.setDevicePixelRatio(style::DevicePixelRatio());
+	result.fill(background.colorForFill.value_or(
+		makeDefaultBackgroundColor()));
+	if (background.colorForFill) {
+		return result;
+	}
+	const auto chat = controller->content()->size();
+	const auto area = size.expandedTo(chat);
+	const auto shift = QPoint(
+		(area.width() - size.width()) / 2,
+		(area.height() - size.height()) / 2);
+	if (background.isPattern) {
+		QPainter(&result).drawImage(
+			-shift,
+			renderPatternBackground(
+				background,
+				area,
+				std::max(chat.height(), 1)));
+		return result;
+	}
+	const auto request = Ui::CacheBackgroundRequest{
+		.background = background,
+		.area = area,
+	};
+	if (request) {
+		const auto cache = Ui::CacheBackground(request);
+		QPainter(&result).drawImage(
+			QPoint(cache.x, cache.y) - shift,
+			cache.image);
+	}
+	return result;
+}
+
 void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage&,bool)>& callback) {
 	const auto controller = config.controller;
 	const auto st = config.st;
@@ -347,7 +458,7 @@ void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage
 
 			const auto rect = QRect(0, 0, width, view->height());
 
-			auto context = controller->defaultChatTheme()->preparePaintContext(
+			auto context = controller->currentChatTheme()->preparePaintContext(
 				st.get(),
 				viewport,
 				rect,
@@ -396,12 +507,10 @@ void Make(not_null<QWidget*> box, const ShotConfig &config, const Fn<void(QImage
 			return;
 		}
 
-		auto newResult = QImage(result.size(), QImage::Format_ARGB32_Premultiplied);
-		newResult.setDevicePixelRatio(style::DevicePixelRatio());
-		newResult.fill(makeDefaultBackgroundColor());
-
-		QPainter painter(&newResult);
-		painter.drawImage(0, 0, result);
+		auto newResult = renderBackground(
+			controller,
+			result.size() / style::DevicePixelRatio());
+		QPainter(&newResult).drawImage(0, 0, result);
 
 		callback(newResult, final);
 	};
@@ -496,7 +605,9 @@ void WrapperImpl(
 		GetIds getIds,
 		Fn<void()> clearSelected) {
 	const auto items = getIds(widget);
-	if (items.empty()) {
+	if (items.empty() || ranges::any_of(items, [](const FullMsgId &id) {
+		return peerIsSecretChat(id.peer);
+	})) {
 		return;
 	}
 

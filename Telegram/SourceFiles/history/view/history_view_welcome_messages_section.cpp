@@ -113,6 +113,7 @@ WelcomeMessagesWidget::WelcomeMessagesWidget(
 		.mode = ComposeControls::Mode::Normal,
 		.sendMenuDetails = [] { return SendMenu::Details(); },
 		.regularWindow = controller,
+		.section = this,
 		.stickerOrEmojiChosen = controller->stickerOrEmojiChosen(),
 		.customPlaceholder = tr::lng_welcome_messages_placeholder(),
 		.features = {
@@ -756,11 +757,6 @@ Dialogs::RowDescriptor WelcomeMessagesWidget::activeChat() const {
 		_history,
 		FullMsgId(_history->peer->id, ShowAtUnreadMsgId)
 	};
-}
-
-bool WelcomeMessagesWidget::preventsClose(
-		Fn<void()> &&continueCallback) const {
-	return _composeControls->preventsClose(std::move(continueCallback));
 }
 
 QPixmap WelcomeMessagesWidget::grabForShowAnimation(

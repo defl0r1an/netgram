@@ -234,6 +234,9 @@ bool isAyuForwardNeeded(const std::vector<not_null<HistoryItem*>> &items) {
 }
 
 bool isAyuForwardNeeded(not_null<HistoryItem*> item) {
+	if (item->history()->peer->isSecretChat()) {
+		return false;
+	}
 	if (item->isDeleted() || item->isAyuNoForwards() || (item->media() && item->media()->ttlSeconds())) {
 		return true;
 	}
@@ -263,7 +266,9 @@ void intelligentForward(
 	});
 
 	const auto items = draft.items;
-	if (items.empty()) {
+	if (items.empty() || std::ranges::any_of(items, [](const auto &item) {
+		return item->history()->peer->isSecretChat();
+	})) {
 		return;
 	}
 	const auto peer = history->peer;

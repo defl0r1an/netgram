@@ -85,6 +85,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "media/player/media_player_instance.h"
 #include "payments/payments_reaction_process.h"
+#include "secret_chats/secret_chats_file_access.h"
 #include "tgw/tgw_scroll.h"
 #include "tgw/tgw_selection.h"
 #include "tgw/tgw_touch.h"
@@ -108,11 +109,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
+#include <QtCore/QMimeData>
+#include <QtWidgets/QApplication>
+
 #include "styles/style_chat.h"
 
-#include <QtCore/QMimeData>
 #include <QtGui/QPainter>
-#include <QtWidgets/QApplication>
 
 // netgram includes
 #include "ayu/features/filters/filters_cache_controller.h"
@@ -183,6 +185,10 @@ struct ListWidget::FirstContentHold final : base::has_weak_ptr {
 Api::ReadMetricTag ListDelegate::listReadMetricTag(
 		not_null<HistoryItem*> item) {
 	return { .surface = ChatReadSurface(item->history()->peer) };
+}
+
+bool ListDelegate::listElementCanReadTill(not_null<const Element*> view) {
+	return view->data()->isRegular();
 }
 
 WindowListDelegate::WindowListDelegate(
@@ -1156,9 +1162,11 @@ void ListWidget::refreshRows(const Data::MessagesSlice &old) {
 	}
 	const auto sendingAnimation = _delegate->listSendingAnimation();
 	if (sendingAnimation && !_inverted) {
-		sendingAnimation->startPendingTextFlights(_items, [=](auto item) {
-			startMessageSendingAnimation(item, true);
-		});
+		sendingAnimation->startPendingFlights(
+			_items,
+			[=](auto item, bool textOnly) {
+				startMessageSendingAnimation(item, textOnly);
+			});
 	}
 	if (!_itemsRevealHeight) {
 		mouseActionUpdate(QCursor::pos());
@@ -2725,7 +2733,7 @@ void ListWidget::checkMoveToOtherViewer() {
 		- kPreloadIfLessThanScreens;
 	auto minUniversalIdDelta = (minScreenDelta * visibleHeight)
 		/ _itemAverageHeight;
-	const auto preloadAroundMessage = [&](int index) {
+	const auto preloadAroundMessage = [&](int index, bool reachedEdge) {
 		Expects(index >= 0 && index < _items.size());
 
 		auto preloadRequired = false;
@@ -2737,7 +2745,7 @@ void ListWidget::checkMoveToOtherViewer() {
 		if (!preloadRequired) {
 			Assert(_aroundIndex >= 0);
 			auto delta = std::abs(index - _aroundIndex);
-			preloadRequired = (delta >= minUniversalIdDelta);
+			preloadRequired = (delta >= minUniversalIdDelta) || reachedEdge;
 		}
 		if (preloadRequired) {
 			_idsLimit = preloadIdsLimit;
@@ -2767,13 +2775,19 @@ void ListWidget::checkMoveToOtherViewer() {
 		}
 		return -1;
 	};
-	if (preloadTop && !topLoaded) {
+	const auto atBottom = (bottomItemIndex == int(_items.size()) - 1);
+	const auto advanceBottom = atBottom
+		&& !bottomLoaded
+		&& (topItemIndex > 0);
+	if (preloadTop && !topLoaded && !advanceBottom) {
 		const auto goodAboveIndex = findGoodAbove(topItemIndex);
 		const auto goodIndex = (goodAboveIndex >= 0)
 			? goodAboveIndex
 			: findGoodBelow(topItemIndex);
 		if (goodIndex >= 0) {
-			preloadAroundMessage(goodIndex);
+			preloadAroundMessage(
+				goodIndex,
+				(topItemIndex == 0) && (goodIndex < _aroundIndex));
 		}
 	} else if (preloadBottom && !bottomLoaded) {
 		const auto goodBelowIndex = findGoodBelow(bottomItemIndex);
@@ -2781,7 +2795,9 @@ void ListWidget::checkMoveToOtherViewer() {
 			? goodBelowIndex
 			: findGoodAbove(bottomItemIndex);
 		if (goodIndex >= 0) {
-			preloadAroundMessage(goodIndex);
+			preloadAroundMessage(
+				goodIndex,
+				atBottom && (goodIndex > _aroundIndex));
 		}
 	} else if (preloadBottom) {
 		keepRoomAtTheEnd(preloadIdsLimit);
@@ -3604,7 +3620,7 @@ void ListWidget::checkActivation() {
 		const auto bottom = itemTop(view) + view->height();
 		if (_visibleBottom + _itemsRevealHeight >= bottom) {
 			const auto item = view->data();
-			if (item->isRegular()) {
+			if (delegate()->listElementCanReadTill(view)) {
 				delegate()->listMarkReadTill(item);
 				return;
 			}
@@ -3779,7 +3795,7 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 		}
 		const auto isSponsored = item->isSponsored();
 		const auto isUnread = _delegate->listElementShownUnread(view)
-			&& item->isRegular();
+			&& _delegate->listElementCanReadTill(view);
 		const auto withReaction = context.reactionInfo
 			&& item->hasUnreadReaction();
 		const auto yShown = [&](int y) {
@@ -4130,6 +4146,11 @@ TextForMimeData ListWidget::getSelectedText() const {
 }
 
 HistorySelectedTextParts ListWidget::getSelectedTextParts() const {
+	if (_selectedTextItem
+		&& SecretChats::ExpiredItem(
+		_selectedTextItem)) {
+		return {};
+	}
 	auto selected = _selected;
 
 	if (_mouseAction == MouseAction::Selecting && !_dragSelected.empty()) {
@@ -4705,6 +4726,14 @@ void ListWidget::contextMenuEvent(QContextMenuEvent *e) {
 		mouseActionUpdate(e->globalPos());
 	}
 	if (_widgetTouch->mouseMenu(e)) {
+		e->accept();
+		return;
+	}
+	if (e->reason() == QContextMenuEvent::Mouse
+		&& _aboutView
+		&& _aboutView->changeHelloSticker(ClickHandler::getActive())) {
+		mouseActionUpdate(e->globalPos());
+		update();
 		e->accept();
 		return;
 	}
@@ -6611,14 +6640,13 @@ void ListWidget::refreshAttachmentsAtIndex(int index) {
 	const auto from = [&] {
 		if (_bubblelessIncoming) {
 			return refreshPlainRunStart(index);
-		} else if (index > 0) {
-			for (auto i = index - 1; i != 0; --i) {
-				if (!_items[i]->isHidden()) {
-					return i;
-				}
+		}
+		for (auto i = index; i != 0;) {
+			if (!_items[--i]->isHidden()) {
+				return i;
 			}
 		}
-		return index;
+		return refreshFirstShown();
 	}();
 	const auto till = [&] {
 		const auto count = int(_items.size());

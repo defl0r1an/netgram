@@ -2617,7 +2617,7 @@ object_ptr<Ui::RpWidget> CreatePollBox::setupContent() {
 			pollMedia.geo = point;
 			const auto cloudImage = session->data().location(*point);
 			auto thumbnail = Ui::MakeGeoThumbnailWithPin(
-				cloudImage,
+				cloudImage.get(),
 				session,
 				Data::FileOrigin());
 			setMedia(media, pollMedia, std::move(thumbnail), true);

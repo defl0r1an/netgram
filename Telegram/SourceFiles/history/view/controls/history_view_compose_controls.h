@@ -103,6 +103,7 @@ enum class RecordAvailability : uchar;
 } // namespace Webrtc
 
 namespace Window {
+class AbstractSectionWidget;
 struct SectionShow;
 class SessionController;
 } // namespace Window
@@ -146,6 +147,7 @@ struct ComposeControlsDescriptor {
 	ComposeControlsMode mode = ComposeControlsMode::Normal;
 	Fn<SendMenu::Details()> sendMenuDetails = nullptr;
 	Window::SessionController *regularWindow = nullptr;
+	Window::AbstractSectionWidget *section = nullptr;
 	rpl::producer<ChatHelpers::FileChosen> stickerOrEmojiChosen;
 	rpl::producer<QString> customPlaceholder;
 	QWidget *panelsParent = nullptr;
@@ -199,6 +201,7 @@ public:
 
 	void move(int x, int y);
 	void resizeToWidth(int width);
+	void setCornerRadius(int radius);
 	void setAutocompleteBoundingRect(QRect rect);
 	[[nodiscard]] rpl::producer<int> height() const;
 	[[nodiscard]] int heightCurrent() const;
@@ -289,8 +292,6 @@ public:
 	void cancelReplyMessageExternal();
 	[[nodiscard]] FullReplyTo replyingToMessageExternal() const;
 	[[nodiscard]] rpl::producer<FullReplyTo> replyingToMessageExternalValue() const;
-
-	[[nodiscard]] bool preventsClose(Fn<void()> &&continueCallback) const;
 
 	void showForGrab();
 	void showStarted();
@@ -413,6 +414,7 @@ private:
 	void updateSubmitSettings();
 	void updateSendButtonType();
 	void updateSendLockBadge();
+	[[nodiscard]] bool showMessagesTTL(bool hideExtra) const;
 	void updateMessagesTTLShown();
 	bool updateSendAsButton(std::shared_ptr<Data::GroupCall> videoStream);
 	void updateAttachBotsMenu();

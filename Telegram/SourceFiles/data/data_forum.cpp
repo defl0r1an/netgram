@@ -30,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/layers/generic_box.h"
 #include "ui/widgets/fields/input_field.h"
 #include "main/main_session.h"
+#include "storage/storage_account_voice_drafts.h"
 #include "storage/storage_facade.h"
 #include "storage/storage_shared_media.h"
 #include "tgw/tgw_storage.h"
@@ -289,6 +290,10 @@ void Forum::requestTopics() {
 
 void Forum::applyTopicDeleted(MsgId rootId) {
 	Tgw::ClearTopicStorage(_history, rootId);
+	session().local().voiceDrafts().clear({
+		_history->peer->id,
+		DraftKey::Local(rootId, PeerId()),
+	});
 	_topicsDeleted.emplace(rootId);
 	if (_hiddenTopics.remove(rootId)) {
 		saveHiddenTopics();

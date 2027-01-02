@@ -40,9 +40,15 @@ def test_forced_logout_saves_before_the_wipe():
 def test_pending_notice_is_shown_after_logout_finished():
     account = ACCOUNT.read_text(encoding="utf-8")
     logged_out = account[account.index("void Account::loggedOut()"):]
-    logged_out = logged_out[:logged_out.index("}\n")]
-
-    assert logged_out.index("local().reset();") < logged_out.index("AccountArchive::NotifyPending();")
+    logged_out, finish = logged_out.split("void Account::finishLoggedOut()", 1)
+    assert "local().retireSecretChats(" in logged_out
+    assert "crl::guard(this, [=] { finishLoggedOut(); })" in logged_out
+    finish = finish[:finish.index("\n}")]
+    before, reset = finish.split("local().reset(crl::guard(this, [=] {", 1)
+    assert "AccountArchive::NotifyPending();" not in logged_out + before
+    assert "destroySession(DestroyReason::LoggedOut);" in before
+    callback = reset[:reset.index("}));")]
+    assert callback.index("_domain->finishLogoutFlush();") < callback.index("AccountArchive::NotifyPending();")
 
 
 def test_live_mirror_and_frozen_copy_are_wired():

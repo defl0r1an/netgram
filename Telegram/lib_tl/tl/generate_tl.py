@@ -317,6 +317,14 @@ def readAndGenerate(inputFiles, outputPath, scheme):
   renamedTypes = scheme.get('renamedTypes', {})
   skipLines = scheme.get('skip', [])
   builtinTypes = scheme.get('builtin', [])
+  scalarTypes = set(builtinTypes).intersection({ 'int', 'long', 'double', 'int128', 'int256' })
+  numericVectors = {
+    'Vector<' + fullTypeName(t) + '>'
+    for t in ('int', 'long', 'double') if t in builtinTypes
+  }
+  def singleNumericVector(prms):
+    return len(prms) == 1 and next(iter(prms.values())) in numericVectors
+
   builtinTemplateTypes = scheme.get('builtinTemplates', [])
   builtinInclude = scheme.get('builtinInclude', '')
   nullableTypes = scheme.get('nullable', [])
@@ -368,6 +376,8 @@ def readAndGenerate(inputFiles, outputPath, scheme):
   funcsDict = {}
   funcsList = []
   typesDict = {}
+  singleDataTypes = set()
+  smallTypes = {'int'}
   TypesDict = {}
   typesList = []
   TypeConstructors = {}
@@ -679,23 +689,36 @@ def readAndGenerate(inputFiles, outputPath, scheme):
         if isTemplate == '':
           methodBodies += 'template bool ' + fullTypeName(name) + '::read<' + primeType + '>(const ' + primeType + ' *&from, const ' + primeType + ' *end, ' + typeIdType + ' cons);\n'
 
+        onlyScalars = (not isTemplate and not botsOnlyPrms and not nullablePrms
+          and all(k == hasFlags or k in trivialConditions
+            or (k not in conditionsList and t in scalarTypes)
+            for k, t in prms.items()))
         funcsText += '\ttemplate <typename Accumulator>\n'
         funcsText += '\tvoid write(Accumulator &to) const;\n'; # write method
+        if not nullableVectors and not botsOnlyPrms and singleNumericVector(prms):
+          funcsText += '\t[[nodiscard]] const auto &vectorPayload() const { return _' + prmsList[0] + '; }\n'
+        if onlyScalars:
+          funcsText += '\tstatic constexpr auto kOnlyScalars = true;\n'
+        writeMethod = ''
         if (isTemplate != ''):
-          methodBodies += 'template <typename TQueryType>\n'
-          methodBodies += 'template <typename Accumulator>\n'
-          methodBodies += 'void ' + fullTypeName(name) + '<TQueryType>::write(Accumulator &to) const {\n'
+          writeMethod += 'template <typename TQueryType>\n'
+          writeMethod += 'template <typename Accumulator>\n'
+          writeMethod += 'void ' + fullTypeName(name) + '<TQueryType>::write(Accumulator &to) const {\n'
         else:
-          methodBodies += 'template <typename Accumulator>\n'
-          methodBodies += 'void ' + fullTypeName(name) + '::write(Accumulator &to) const {\n'
+          writeMethod += 'template <typename Accumulator>\n'
+          writeMethod += 'void ' + fullTypeName(name) + '::write(Accumulator &to) const {\n'
         for k in prmsList:
           if k in conditionsList:
             if not k in trivialConditions:
-              methodBodies += '\tif (_' + hasFlags + '.v & Flag::f_' + k + ') _' + k + '.write(to);\n'
+              writeMethod += '\tif (_' + hasFlags + '.v & Flag::f_' + k + ') _' + k + '.write(to);\n'
           else:
-            methodBodies += '\t_' + k + '.write(to);\n'
-        methodBodies += '}\n'
-        if isTemplate == '':
+            writeMethod += '\t_' + k + '.write(to);\n'
+        writeMethod += '}\n'
+        if onlyScalars:
+          inlineMethods += writeMethod
+        else:
+          methodBodies += writeMethod
+        if not onlyScalars and isTemplate == '':
           methodBodies += 'template void ' + fullTypeName(name) + '::write<' + bufferType + '>(' + bufferType + ' &to) const;\n'
           methodBodies += 'template void ' + fullTypeName(name) + '::write<::tl::details::LengthCounter>(::tl::details::LengthCounter &to) const;\n'
 
@@ -806,9 +829,18 @@ ExternalGenerator tl_to_generator('+  fullTypeName(name) + ' &&request) {\n\
       if (isTemplate != ''):
         print('Template types not allowed: "' + resType + '" in line: ' + line)
         continue
-      if (not restype in typesDict):
+      hasData = len(prms) > len(trivialConditions) + len(botsOnlyPrms)
+      if restype not in typesDict:
         typesList.append(restype)
         typesDict[restype] = []
+        if not hasData:
+          smallTypes.add(resType)
+        elif readWriteSection:
+          singleDataTypes.add(resType)
+      else:
+        singleDataTypes.discard(resType)
+        if hasData:
+          smallTypes.discard(resType)
       TypesDict[restype] = resType
       typesDict[restype].append([name, typeid, prmsList, prms, hasFlags, hasFlags64, conditionsList, conditions, trivialConditions, isTemplate, nullablePrms, nullableVectors, botsOnlyPrms])
 
@@ -829,6 +861,10 @@ ExternalGenerator tl_to_generator('+  fullTypeName(name) + ' &&request) {\n\
     textSerializeInit += addTextSerializeInit(typesList, typesDict, idPrefix) + '\n'
     textSerializeMethods += addTextSerialize(funcsList, funcsDict, typesDict, idPrefix, primeType, boxed, typePrefix, hidden)
     textSerializeInit += addTextSerializeInit(funcsList, funcsDict, idPrefix) + '\n'
+
+  if readWriteSection:
+    creatorProxyText += '\ttemplate <typename T>\n'
+    creatorProxyText += '\tstatic T Absent() { return T(nullptr); }\n'
 
   for restype in typesList:
     v = typesDict[restype]
@@ -960,7 +996,15 @@ ExternalGenerator tl_to_generator('+  fullTypeName(name) + ' &&request) {\n\
       dataText += '\tstatic constexpr bool Is() { return std::is_same_v<std::decay_t<Other>, ' + fullDataName(name) + '>; };\n\n'
       creatorParams = []
       creatorParamsList = []
-      readText = ''
+      readFields = []
+      resetText = ''
+      initialValues = {}
+      # For records with optional data in the second flags word, group the
+      # resets of single-constructor fields. Keep absent values empty even
+      # in the field constructor, so only a removed flag needs a reset.
+      trackRemoved = readWriteSection and hasFlags64 and any(
+        int(bit) >= 32 and field not in trivialConditions
+        for field, bit in conditions.items())
       writeText = ''
 
       if (hasFlags != ''):
@@ -993,6 +1037,11 @@ ExternalGenerator tl_to_generator('+  fullTypeName(name) + ' &&request) {\n\
       getters += '\t[[nodiscard]] const ' + fullDataName(name) + ' &c_' + name + '() const;\n'; # const getter
       if optimizeSingleData and withData and not withType:
         getters += '\t[[nodiscard]] const ' + fullDataName(name) + ' &data() const;\n';
+        if readWriteSection and not nullableVectors and not botsOnlyPrms and singleNumericVector(prms):
+          payloadType = fullTypeName(prms[prmsList[0]])
+          getters += '\t[[nodiscard]] const ' + payloadType + ' &vectorPayload() const;\n'
+          constructsBodies += 'const ' + payloadType + ' &' + fullTypeName(restype) + '::vectorPayload() const {\n'
+          constructsBodies += '\treturn data().v' + prmsList[0] + '();\n}\n'
       visitor += '\tcase ' + idPrefix + name + ': return base::match_method(c_' + name + '(), std::forward<Method>(method), std::forward<Methods>(methods)...);\n'
 
       forwards += 'class ' + fullDataName(name) + ';\n'; # data class forward declaration
@@ -1000,7 +1049,7 @@ ExternalGenerator tl_to_generator('+  fullTypeName(name) + ' &&request) {\n\
         dataText += '\t' + fullDataName(name) + '();\n'; # default constructor
         switchLines += 'setData(new ' + fullDataName(name) + '()); '
 
-        constructsBodies += fullDataName(name) + '::' + fullDataName(name) + '() = default;\n'
+        defaults = []
         constructsBodies += 'const ' + fullDataName(name) + ' &' + fullTypeName(restype) + '::c_' + name + '() const {\n'
         if (withType):
           constructsBodies += '\tExpects(_type == ' + idPrefix + name + ');\n\n'
@@ -1020,7 +1069,7 @@ ExternalGenerator tl_to_generator('+  fullTypeName(name) + ' &&request) {\n\
 
         dataText += '\t' + fullDataName(name) + '('; # params constructor
         prmsStr = []
-        prmsInit = []
+        fields = []
         for paramName in prmsList:
           if (paramName in trivialConditions or paramName in botsOnlyPrms):
             continue
@@ -1040,18 +1089,43 @@ ExternalGenerator tl_to_generator('+  fullTypeName(name) + ' &&request) {\n\
             prmsStr.append('const ' + ptypeFull + ' &' + paramName + '_')
             creatorParams.append('const ' + ptypeFull + ' &' + paramName + '_')
           creatorParamsList.append(paramName + '_')
-          prmsInit.append('_' + paramName + '(' + paramName + '_)')
+          fields.append(paramName)
           if withType:
             writeText += '\t'
+          fieldRead = '_' + paramName + '.read(from, end)'
           if (paramName in conditions):
-            readText += '\t\t&& (v' + paramName + '() ? _' + paramName + '.read(from, end) : ((_' + paramName + ' = ' + fullTypeName(paramType) + '()), true))\n'
+            present = 'v' + paramName + '()'
+            single = paramType in singleDataTypes
+            empty = ptypeFull + '()'
+            if single:
+              empty = '::' + creatorNamespaceFull + '::TypeCreator::Absent<' + ptypeFull + '>()'
+              defaults.append('_' + paramName + '(' + empty + ')')
+            if trackRemoved and single:
+              flag = 'Flag::f_' + paramName
+              initialValues[paramName] = (
+                '(' + hasFlags + '_.v & ' + flag + ') ? '
+                + paramName + '_ : ' + empty)
+              resetText += '\t\tif (removed & ' + flag + ') _' + paramName + ' = ' + empty + ';\n'
+              readFields.append('(!' + present + ' || ' + fieldRead + ')')
+            else:
+              reset = '((_' + paramName + ' = ' + empty + '), true)'
+              readFields.append('(' + present + ' ? ' + fieldRead + ' : ' + reset + ')')
             writeText += '\tif (const auto v' + paramName + ' = v.v' + paramName + '()) v' + paramName + '->write(to);\n'
           else:
-            readText += '\t\t&& _' + paramName + '.read(from, end)\n'
+            readFields.append(fieldRead)
             writeText += '\tv.v' + paramName + '().write(to);\n'
 
         dataText += ', '.join(prmsStr) + ');\n'
 
+        if readWriteSection:
+          def smallField(key):
+            return prms[key] in smallTypes or (key == hasFlags and not hasFlags64)
+          fields.sort(key=smallField, reverse=True)
+        prmsInit = [
+          '_' + key + '(' + initialValues.get(key, key + '_') + ')'
+          for key in fields]
+        defaultBody = ' : ' + ', '.join(defaults) + ' {\n}\n' if defaults else ' = default;\n'
+        constructsBodies += fullDataName(name) + '::' + fullDataName(name) + '()' + defaultBody
         constructsBodies += fullDataName(name) + '::' + fullDataName(name) + '(' + ', '.join(prmsStr) + ') : ' + ', '.join(prmsInit) + ' {\n}\n'
 
         if readWriteSection:
@@ -1059,10 +1133,16 @@ ExternalGenerator tl_to_generator('+  fullTypeName(name) + ' &&request) {\n\
           dataText += '\t[[nodiscard]] bool read(const ' + primeType + ' *&from, const ' + primeType + ' *end);\n'
 
           constructsBodies += 'bool ' + fullDataName(name) + '::read(const ' + primeType + ' *&from, const ' + primeType + ' *end) {\n'
-          if readText != '':
-            constructsBodies += '\treturn' + readText[4:len(readText)-1] + ';\n'
+          readExpression = '\n\t\t&& '.join(readFields) or 'true'
+          if resetText:
+            # A failed read may have replaced just the first flags word.
+            currentFlags = '_' + hasFlags + '.v'
+            constructsBodies += '\tconst auto previous = ' + currentFlags + ';\n'
+            constructsBodies += '\tconst auto result = ' + readExpression + ';\n'
+            constructsBodies += '\tif (const auto removed = previous & ~' + currentFlags + ') {\n'
+            constructsBodies += resetText + '\t}\n\treturn result;\n'
           else:
-            constructsBodies += '\treturn true;\n'
+            constructsBodies += '\treturn ' + readExpression + ';\n'
           constructsBodies += '}\n'
 
         dataText += '\n'
@@ -1094,12 +1174,10 @@ ExternalGenerator tl_to_generator('+  fullTypeName(name) + ' &&request) {\n\
               constructsBodies += '}\n'
           dataText += '\n'
           dataText += 'private:\n'
-          for paramName in prmsList: # fields declaration
+          for paramName in fields: # fields declaration
             paramType = prms[paramName]
             ptypeFull = fullTypeName(paramType)
-            if (paramName in trivialConditions or paramName in botsOnlyPrms):
-              continue
-            elif (paramName in nullableVectors):
+            if (paramName in nullableVectors):
               dataText += '\t' + optionalInVector(ptypeFull) + ' _' + paramName + ';\n'
             elif (paramName in nullablePrms):
               dataText += '\tstd::optional<' + ptypeFull + '> _' + paramName + ';\n'
@@ -1335,6 +1413,11 @@ ExternalGenerator tl_to_generator('+  fullTypeName(name) + ' &&request) {\n\
         typesText += '\tusing SingleDataType = NotSingleDataTypePlaceholder;\n';
 
     typesText += '\nprivate:\n'; # private constructors
+    if readWriteSection and optimizeSingleData and withData and not withType:
+      typesText += '\ttemplate <typename> friend class ::tl::vector_type;\n'
+      typesText += '\tstatic ' + fullTypeName(restype) + ' EmptyForVectorRead() {\n'
+      typesText += '\t\treturn ' + fullTypeName(restype) + '(nullptr);\n'
+      typesText += '\t}\n'
     if (withType): # by-type-id constructor
       typesText += '\texplicit ' + fullTypeName(restype) + '(' + typeIdType + ' type);\n'
       methods += fullTypeName(restype) + '::' + fullTypeName(restype) + '(' + typeIdType + ' type) : '

@@ -7,6 +7,7 @@
 #include "ayu/features/translator/ayu_translator.h"
 
 #include "api/api_text_entities.h"
+#include "ayu/features/translator/implementations/microsoft.h"
 #include "ayu/features/translator/implementations/google.h"
 #include "ayu/features/translator/implementations/yandex.h"
 #include "data/data_peer.h"
@@ -25,6 +26,8 @@ namespace {
 
 BaseTranslator *translatorForProvider(TranslationProvider provider) {
 	switch (provider) {
+	case TranslationProvider::Microsoft:
+		return &MicrosoftTranslator::instance();
 	case TranslationProvider::Yandex:
 		return &YandexTranslator::instance();
 	case TranslationProvider::Google:

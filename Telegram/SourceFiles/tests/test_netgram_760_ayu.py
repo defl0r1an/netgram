@@ -111,9 +111,9 @@ def test_voice_confirmations_keep_shapes_and_transcription():
     preview = method(record, "void VoiceRecordBar::requestToSendWithOptions(")
     for flow in (direct, preview):
         for check in ("generation != _sendGeneration", "roundConfirmation()", "voiceConfirmation()",
-                      ".outdated =", ".transcription = std::move(*transcription)", "data.shapes"):
+                      ".clearVoiceDraft = clear,", ".outdated =", ".transcription = std::move(*transcription)", "data.shapes"):
             assert check in flow, check
-    assert "!data.content.isEmpty()" in direct and "resolve && !_resumeTailLost" in direct
+    assert "!data.content.isEmpty()" in direct and "resolve && !_resume.tailLost" in direct
     assert "*deleted || *outdated" in preview and "VoiceTranscription(_recognizer, liveText)" in preview
     button = source(VIEW + "history_view_transcribe_button.cpp")
     assert button.index('InterceptClientEvent(u"transcribe"_q') < button.index("return transcribes.toggle(item);")

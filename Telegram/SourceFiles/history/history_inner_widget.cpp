@@ -2948,6 +2948,14 @@ void HistoryInner::contextMenuEvent(QContextMenuEvent *e) {
 		e->accept();
 		return;
 	}
+	if (e->reason() == QContextMenuEvent::Mouse
+		&& _aboutView
+		&& _aboutView->changeHelloSticker(ClickHandler::getActive())) {
+		mouseActionUpdate(e->globalPos());
+		update();
+		e->accept();
+		return;
+	}
 	showContextMenu(e);
 	_widgetSelection->watch(_menu.get());
 }
@@ -3253,11 +3261,13 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 				&st::menuIconStats);
 		}
 
-		AyuUi::AddHistoryAction(_menu, item);
-		AyuUi::AddHideMessageAction(_menu, item);
-		AyuUi::AddUserMessagesAction(_menu, item);
-		AyuUi::AddRepeatMessageAction(_menu, item, HistoryView::Context::History);
-		AyuUi::AddMessageDetailsAction(_menu, item);
+		if (item && !item->history()->peer->isSecretChat()) {
+			AyuUi::AddHistoryAction(_menu, item);
+			AyuUi::AddHideMessageAction(_menu, item);
+			AyuUi::AddUserMessagesAction(_menu, item);
+			AyuUi::AddRepeatMessageAction(_menu, item, HistoryView::Context::History);
+			AyuUi::AddMessageDetailsAction(_menu, item);
+		}
 	};
 	const auto addPhotoActions = [&](not_null<PhotoData*> photo, HistoryItem *item) {
 		const auto media = photo->activeMediaView();
@@ -3477,8 +3487,10 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			}();
 		}
 
-		AyuUi::AddReadUntilAction(_menu, item);
-		AyuUi::AddBurnAction(_menu, item);
+		if (item && !item->history()->peer->isSecretChat()) {
+			AyuUi::AddReadUntilAction(_menu, item);
+			AyuUi::AddBurnAction(_menu, item);
+		}
 	};
 
 	const auto addReplyAction = [&](HistoryItem *item) {
@@ -3596,7 +3608,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					},
 					&st::menuIconCopy);
 			}
-			if (item && !Ui::SkipTranslate(session, selectedText.rich)) {
+			if (item && !item->history()->peer->isSecretChat()
+				&& !Ui::SkipTranslate(session, selectedText.rich)) {
 				const auto peer = item->history()->peer;
 				_menu->addAction(tr::lng_context_translate_selected({}), [=] {
 					_controller->show(Box(
@@ -3783,7 +3796,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					},
 					&st::menuIconCopy);
 			}
-			if (item && !Ui::SkipTranslate(session, selectedText.rich)) {
+			if (item && !item->history()->peer->isSecretChat()
+				&& !Ui::SkipTranslate(session, selectedText.rich)) {
 				const auto peer = item->history()->peer;
 				_menu->addAction(tr::lng_context_translate_selected({}), [=] {
 					const auto text = getSelectedText().rich;
@@ -3798,7 +3812,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 						hasCopyRestrictionForSelected()));
 				}, &st::menuIconTranslate);
 			}
-			AyuUi::AddCreateFilterAction(_menu, _controller, item, selectedText.rich.text);
+			if (!_history->peer->isSecretChat()) {
+				AyuUi::AddCreateFilterAction(_menu, _controller, item, selectedText.rich.text);
+			}
 			const auto editItem = [&]() -> HistoryItem* {
 				const auto view = (item && item->groupId())
 					? viewByItem(item)
@@ -3894,7 +3910,8 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 							[=] { copyContextText(itemId); },
 							&st::menuIconCopy);
 					}
-					if ((!item->translation() || !_history->translatedTo())
+					if (!_history->peer->isSecretChat()
+						&& (!item->translation() || !_history->translatedTo())
 						&& (view->hasVisibleText() || mediaHasTextForCopy)
 						&& item->computeUnavailableReason().isEmpty()) {
 						const auto peer = item->history()->peer;

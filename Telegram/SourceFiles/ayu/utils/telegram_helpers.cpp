@@ -772,7 +772,8 @@ int getScheduleTime(int64 sumSize) {
 bool isMessageSavable(const not_null<HistoryItem*> item) {
 	const auto &settings = AyuSettings::getInstance();
 
-	if (!Netgram::Privacy::SaveDeleted(item->history()->peer)
+	if (item->history()->peer->isSecretChat()
+		|| !Netgram::Privacy::SaveDeleted(item->history()->peer)
 		|| (!settings.saveDeletedMessages() && item->ttlDestroyAt() > 0)) {
 		return false;
 	}

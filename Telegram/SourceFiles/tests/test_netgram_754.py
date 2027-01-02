@@ -195,8 +195,11 @@ def test_local_read():
 
 def test_caption_limits():
     files = source(SRC / "boxes/send_files_box.cpp")
-    assert "field->setMaxLength(2 * maxCaptionLength);" in files
-    assert "_caption->setMaxLength(\n\t\t2 * Data::PremiumLimits" in files
+    assert "const auto length = int(currentCaption.text.size());" in files
+    assert "field->setMaxLength(std::max(2 * maxCaptionLength, length));" in files
+    assert "const auto length = int(_prefilledCaptionText.text.size());" in files
+    assert "_caption->setMaxLength(std::max(2 * limit, length));" in files
+    assert "!validateLength(caption.text)" in files
     assert "Ui::ComputeRealUnicodeCharactersCount(text) - limit" in files
     assert "!validateLength(file.caption.text)" in files
 

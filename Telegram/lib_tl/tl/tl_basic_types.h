@@ -11,6 +11,7 @@
 #include "base/bytes.h"
 
 #include <QtCore/QVector>
+#include <algorithm>
 
 namespace tl {
 namespace details {
@@ -409,6 +410,17 @@ public:
 			v = QByteArray();
 		} else if (last == 1) {
 			v = QByteArray(1, static_cast<char>((first >> 8) & 0xFFU));
+		} else if constexpr (std::is_same_v<Prime, int32>
+				&& (Q_BYTE_ORDER == Q_LITTLE_ENDIAN)) {
+			const auto length = (last == 254) ? (first >> 8) : last;
+			const auto offset = (last == 254) ? 4 : 1;
+			const auto words = (length + offset - 1) / 4;
+			if (!Reader<Prime>::Has(words, from, end)) {
+				return false;
+			}
+			const auto data = reinterpret_cast<const char*>(from - 1);
+			v = QByteArray(data + offset, length);
+			from += words;
 		} else if (last == 2) {
 			v = QByteArray(2, Qt::Uninitialized);
 			v[0] = static_cast<char>((first >> 8) & 0xFFU);
@@ -438,7 +450,10 @@ public:
 		Expects(v.size() < 0x1000000);
 
 		const auto size = uint32(v.size());
-		if (size == 0) {
+		if constexpr (std::is_same_v<Accumulator, details::LengthCounter>) {
+			const auto header = (size < 254) ? 1U : 4U;
+			to.length += (header + size + 3U) & ~3U;
+		} else if (size == 0) {
 			Writer<Accumulator>::Put(to, size);
 		} else if (size == 1) {
 			Writer<Accumulator>::Put(to, size
@@ -538,6 +553,19 @@ inline QByteArray utf8(const string_type &v) {
 
 template <typename T>
 class vector_type {
+	static constexpr bool CanCopyNumeric() {
+		if constexpr ((Q_BYTE_ORDER == Q_LITTLE_ENDIAN)
+			&& (std::is_same_v<T, int_type>
+				|| std::is_same_v<T, long_type>
+				|| std::is_same_v<T, double_type>)) {
+			static_assert(std::is_trivially_copyable_v<T>);
+			static_assert(sizeof(T) == sizeof(T::v));
+			return true;
+		} else {
+			return false;
+		}
+	}
+
 public:
 	vector_type() noexcept = default;
 
@@ -549,14 +577,45 @@ public:
 		if (!Reader<Prime>::Has(1, from, end) || cons != id_vector) {
 			return false;
 		}
-		auto count = Reader<Prime>::Get(from, end);
+		const auto count = Reader<Prime>::Get(from, end);
+		if constexpr (std::is_same_v<Prime, int32> && CanCopyNumeric()) {
+			constexpr auto kWords = sizeof(T) / sizeof(Prime);
+			if (count > (end - from) / kWords) {
+				return false;
+			}
+			auto vector = QVector<T>(count);
+			if (count) {
+#ifdef Q_OS_WIN
+				// Large CRT copies are slower on freshly allocated vectors.
+				constexpr auto kBlock = 4096 / sizeof(T);
+				const auto out = vector.data();
+				for (auto i = size_t(0); i < count; i += kBlock) {
+					std::memcpy(
+						static_cast<void*>(out + i),
+						from + i * kWords,
+						std::min(count - i, kBlock) * sizeof(T));
+				}
+#else
+				std::memcpy(
+					static_cast<void*>(vector.data()),
+					from,
+					count * sizeof(T));
+#endif
+				from += count * kWords;
+			}
+			v = std::move(vector);
+			return true;
+		}
 		if (!Reader<Prime>::Has(count, from, end)) {
 			return false;
 		}
 
-		auto vector = QVector<T>(count, T());
-		for (auto &item : vector) {
-			if (!item.read(from, end)) {
+		auto vector = QVector<T>(count, initialValue());
+		// A newly allocated vector is unique, so there is nothing to detach.
+		Q_ASSERT(!count || vector.isDetached());
+		const auto data = const_cast<T*>(vector.constData());
+		for (auto i = 0U; i != count; ++i) {
+			if (!data[i].read(from, end)) {
 				return false;
 			}
 		}
@@ -566,14 +625,34 @@ public:
 	template <typename Accumulator>
 	void write(Accumulator &to) const noexcept {
 		Writer<Accumulator>::Put(to, static_cast<int32>(v.size()));
+		if constexpr (requires { Writer<Accumulator>::PutVector(to, v); }) {
+			if (v.size() >= 8) {
+				Writer<Accumulator>::PutVector(to, v);
+				return;
+			}
+		}
 		for (const auto &item : v) {
 			item.write(to);
 		}
 	}
 
+	[[nodiscard]] bytes::const_span numericBytes() const noexcept
+		requires (CanCopyNumeric()) {
+		return bytes::make_span(v);
+	}
+
 	QVector<T> v;
 
 private:
+	// The vector is only published after every placeholder has been read.
+	static T initialValue() {
+		if constexpr (requires { T::EmptyForVectorRead(); }) {
+			return T::EmptyForVectorRead();
+		} else {
+			return T();
+		}
+	}
+
 	explicit vector_type(QVector<T> &&data) noexcept : v(std::move(data)) {
 	}
 

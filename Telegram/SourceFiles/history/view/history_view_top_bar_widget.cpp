@@ -36,6 +36,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_stories.h"
 #include "data/data_user.h"
 #include "dialogs/dialogs_main_list.h"
+#include "dialogs/ui/dialogs_layout.h"
 #include "history/view/controls/history_view_agent_model.h"
 #include "history/view/history_view_send_action.h"
 #include "history/history.h"
@@ -52,7 +53,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "support/support_helper.h"
 #include "ui/boxes/report_box_graphics.h" // Ui::ReportReason
 #include "ui/controls/button_context_menu.h"
-#include "ui/controls/userpic_button.h"
+#include "ui/controls/userpic.h"
 #include "ui/effects/radial_animation.h"
 #include "ui/text/text.h"
 #include "ui/text/text_options.h"
@@ -363,7 +364,7 @@ void TopBarWidget::call(Calls::StartOutgoingCallArgs args) {
 	if (_controller->showFrozenError()) {
 		return;
 	} else if (const auto peer = _activeChat.key.peer()) {
-		if (const auto user = peer->asUser()) {
+		if (const auto user = peer->asOneOnOne()) {
 			Core::App().calls().startOutgoingCall(user, std::move(args));
 		}
 	}
@@ -730,7 +731,8 @@ void TopBarWidget::paintTopBar(QPainter &p) {
 		if (_titleNameVersion < namePeer->nameVersion()) {
 			_titleNameVersion = namePeer->nameVersion();
 			auto titleText = TopBarNameText(namePeer, _activeChat);
-			if (Netgram::Plugins::HasUiHook(u"chat_title"_q)) {
+			if ((!peer || !peer->isSecretChat())
+				&& Netgram::Plugins::HasUiHook(u"chat_title"_q)) {
 				if (const auto replaced = Netgram::Plugins::UiHookText(
 						u"chat_title"_q,
 						nullptr,
@@ -743,6 +745,15 @@ void TopBarWidget::paintTopBar(QPainter &p) {
 				st::msgNameStyle,
 				titleText,
 				Ui::NameTextOptions());
+		}
+		if (namePeer->isSecretChat()) {
+			const auto skip = Dialogs::Ui::PaintChatTypeIcon(
+				p,
+				namePeer,
+				QPoint(nameleft, nametop),
+				width());
+			nameleft += skip;
+			namewidth -= skip;
 		}
 		if (const auto info = namePeer->botVerifyDetails()) {
 			if (!_titleBadge.ready(info)) {
@@ -785,7 +796,9 @@ void TopBarWidget::paintTopBar(QPainter &p) {
 		});
 		namewidth -= badgeWidth;
 
-		p.setPen(st::dialogsNameFg);
+		p.setPen(namePeer->isSecretChat()
+			? st::secretChatFg
+			: st::dialogsNameFg);
 		_title.draw(p, {
 			.position = { nameleft, nametop },
 			.availableWidth = namewidth,
@@ -940,7 +953,8 @@ void TopBarWidget::infoClicked() {
 	const auto key = _activeChat.key;
 	if (!key) {
 		return;
-	} else if (key.peer() && Netgram::Plugins::InterceptClientEvent(
+	} else if (key.peer() && !key.peer()->isSecretChat()
+		&& Netgram::Plugins::InterceptClientEvent(
 			u"avatar_click"_q,
 			nullptr,
 			{ { u"dialog_id"_q, double(Netgram::Plugins::DialogId(key.peer())) } })) {
@@ -1186,21 +1200,19 @@ void TopBarWidget::refreshInfoButton() {
 	} else if (const auto peer = _activeChat.key.peer()) {
 		const auto sublist = _activeChat.key.sublist();
 		const auto infoPeer = sublist ? sublist->sublistPeer().get() : peer;
-		auto info = object_ptr<Ui::UserpicButton>(
+		const auto painting = infoPeer->userpicPaintingPeer();
+		auto info = object_ptr<Ui::Userpic>(
 			this,
-			_controller,
-			infoPeer->userpicPaintingPeer(),
-			Ui::UserpicButton::Role::Custom,
-			Ui::UserpicButton::Source::PeerPhoto,
+			painting,
 			infoButtonStyle(),
-			infoPeer->userpicShape());
-		info->showSavedMessagesOnSelf(true);
-		info->showMyNotesOnSelf(true);
+			infoPeer->userpicShape(),
+			(painting->isSavedHiddenAuthor()
+				? Ui::Userpic::Mode::MyNotes
+				: Ui::Userpic::Mode::SavedMessages));
 		_info.destroy();
 		_info = std::move(info);
 	}
 	if (_info) {
-		_info->setAttribute(Qt::WA_TransparentForMouseEvents);
 		_info->setAccessibleName(tr::lng_settings_section_info(tr::now));
 		if (_back && _info) {
 			QWidget::setTabOrder(_back.data(), _info.data());
@@ -1466,7 +1478,8 @@ void TopBarWidget::updateControlsVisibility() {
 	const auto visible = showSelectedState() || _selectedShown.animating();
 	_clear->setVisible(visible);
 	_delete->setVisible(_canDelete && visible);
-	_messageShot->setVisible(settings.showMessageShot() && visible);
+	_messageShot->setVisible(settings.showMessageShot() && visible
+		&& (!_activeChat.key.peer() || !_activeChat.key.peer()->isSecretChat()));
 	_forward->setVisible(_canForward && visible);
 	_sendNow->setVisible(_canSendNow && visible);
 
@@ -1593,11 +1606,11 @@ void TopBarWidget::updateControlsVisibility() {
 
 	const auto callsEnabled = [&] {
 		if (const auto peer = _activeChat.key.peer()) {
-			if (const auto user = peer->asUser()) {
+			if (const auto user = peer->asOneOnOne()) {
 				return !user->isSelf()
 					&& !user->isBot()
 					&& !user->isInaccessible()
-					&& !peer->isServiceUser();
+					&& !user->isServiceUser();
 			}
 		}
 		return false;
@@ -2081,6 +2094,8 @@ bool TopBarWidget::trackOnlineOf(not_null<PeerData*> user) const {
 		return false;
 	} else if (peer->isUser()) {
 		return (peer == user);
+	} else if (peer->isSecretChat()) {
+		return (peer->secretChatUser() == user);
 	} else if (const auto chat = peer->asChat()) {
 		return chat->participants.contains(user->asUser());
 	} else if (const auto channel = peer->asMegagroup()) {
@@ -2101,7 +2116,7 @@ void TopBarWidget::updateOnlineDisplay() {
 	QString text;
 	const auto now = base::unixtime::now();
 	bool titlePeerTextOnline = false;
-	if (const auto user = peer->asUser()) {
+	if (const auto user = peer->asOneOnOne()) {
 		const auto agentStatus = Controls::AgentModelStatusText(
 			Controls::LookupAgentChatState(user).model);
 		if (session().supportMode()
@@ -2221,7 +2236,7 @@ void TopBarWidget::updateOnlineDisplayTimer() {
 		const auto hisTimeout = Data::OnlineChangeTimeout(user, now);
 		accumulate_min(minTimeout, hisTimeout);
 	};
-	if (const auto user = peer->asUser()) {
+	if (const auto user = peer->asOneOnOne()) {
 		handleUser(user);
 	} else if (const auto chat = peer->asChat()) {
 		for (const auto &user : chat->participants) {

@@ -7,7 +7,14 @@
 // Copyright @Radolyn, 2026
 #include "ayu/ui/settings/settings_general.h"
 
+#include "ayu/features/translator/implementations/microsoft.h"
 #include "lang_auto.h"
+#include "styles/style_layers.h"
+#include "styles/style_widgets.h"
+#include "ui/layers/generic_box.h"
+#include "ui/widgets/fields/password_input.h"
+#include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/labels.h"
 #include "ayu/ayu_settings.h"
 #include "ayu/ui/settings/ayu_builder.h"
 #include "ayu/ui/settings/settings_ayu_utils.h"
@@ -34,6 +41,60 @@ using namespace AyuBuilder;
 
 namespace {
 
+#ifdef Q_OS_WIN
+void MicrosoftSettingsBox(not_null<Ui::GenericBox*> box) {
+	using Provider = Ayu::Translator::MicrosoftTranslator;
+	box->setTitle(rpl::single(u"Microsoft Translator"_q));
+	box->addRow(object_ptr<Ui::FlatLabel>(
+		box,
+		tr::lng_netgram_ms_about(),
+		st::boxLabel));
+	const auto wrap = box->addRow(object_ptr<Ui::RpWidget>(box));
+	const auto key = Ui::CreateChild<Ui::PasswordInput>(
+		wrap,
+		st::defaultInputField,
+		tr::lng_netgram_ms_key());
+	wrap->widthValue() | rpl::on_next([=](int width) {
+		key->resizeToWidth(width);
+	}, key->lifetime());
+	key->heightValue() | rpl::on_next([=](int height) {
+		wrap->resize(wrap->width(), height);
+	}, key->lifetime());
+	const auto region = box->addRow(object_ptr<Ui::InputField>(
+		box,
+		st::defaultInputField,
+		Ui::InputField::Mode::NoNewlines,
+		tr::lng_netgram_ms_region(),
+		Provider::region()));
+	box->setFocusCallback([=] { key->setFocus(); });
+	box->addButton(tr::lng_settings_save(), [=] {
+		if (!Provider::configure(key->text(), region->getLastText())) {
+			key->showError();
+			box->showToast(tr::lng_netgram_ms_error(tr::now));
+			return;
+		}
+		key->clear();
+		AyuSettings::getInstance().setTranslationProvider(
+			TranslationProvider::Microsoft);
+		box->closeBox();
+	});
+	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+	if (Provider::configured()) {
+		box->addLeftButton(tr::lng_netgram_ms_delete(), [=] {
+			if (!Provider::forget()) {
+				box->showToast(tr::lng_netgram_ms_error(tr::now));
+				return;
+			}
+			auto &settings = AyuSettings::getInstance();
+			if (settings.translationProvider() == TranslationProvider::Microsoft) {
+				settings.setTranslationProvider(TranslationProvider::Telegram);
+			}
+			box->closeBox();
+		});
+	}
+}
+#endif
+
 void BuildTranslator(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	builder.addSubsectionTitle(tr::lng_translate_settings_subtitle());
 
@@ -43,6 +104,9 @@ void BuildTranslator(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 		std::pair(TranslationProvider::Telegram, QString("Telegram")),
 		std::pair(TranslationProvider::Google, QString("Google")),
 		std::pair(TranslationProvider::Yandex, QString("Yandex")),
+#ifdef Q_OS_WIN
+		std::pair(TranslationProvider::Microsoft, u"Microsoft Translator"_q),
+#endif
 	};
 	const auto nativeAvailable = Platform::IsTranslateProviderAvailable();
 	auto availableOptions = options;
@@ -90,6 +154,13 @@ void BuildTranslator(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 						[=](not_null<Ui::GenericBox*> box) {
 							const auto save = [=](int index) {
 								const auto option = availableOptions[index].first;
+#ifdef Q_OS_WIN
+								if (option == TranslationProvider::Microsoft
+									&& !Ayu::Translator::MicrosoftTranslator::configured()) {
+									controller->show(Box(MicrosoftSettingsBox));
+									return;
+								}
+#endif
 								AyuSettings::getInstance().setTranslationProvider(option);
 
 								if constexpr (Platform::IsMac()) {
@@ -114,6 +185,19 @@ void BuildTranslator(SectionBuilder &builder, AyuSectionBuilder &ayu) {
 	if (button) {
 		ayu.addBetaBadge(button);
 	}
+#ifdef Q_OS_WIN
+	const auto controller = builder.controller();
+	builder.addButton({
+		.id = u"ayu/microsoftTranslator"_q,
+		.title = tr::lng_netgram_ms_settings(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] {
+			if (controller) {
+				controller->show(Box(MicrosoftSettingsBox));
+			}
+		},
+	});
+#endif
 }
 
 void BuildShowPeerId(SectionBuilder &builder) {

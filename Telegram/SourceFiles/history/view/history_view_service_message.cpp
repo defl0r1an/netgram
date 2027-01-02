@@ -1142,9 +1142,11 @@ TextSelection Service::adjustSelection(
 
 EmptyPainter::EmptyPainter(not_null<History*> history)
 : _history(history)
-, _header(st::msgMinWidth)
+, _header(history->peer->isSecretChat() ? 0 : st::msgMinWidth)
 , _text(st::msgMinWidth) {
-	if (NeedAboutGroup(_history)) {
+	if (_history->peer->isSecretChat()) {
+		fillAboutSecretChat();
+	} else if (NeedAboutGroup(_history)) {
 		fillAboutGroup();
 	} else if (_history->peer->isUser()
 		&& AyuSettings::getInstance().disableGreetingSticker()) {
@@ -1182,6 +1184,20 @@ void EmptyPainter::fillAboutGroup() {
 	SetText(_text, tr::lng_group_about_text(tr::now));
 	for (const auto &text : phrases) {
 		_phrases.emplace_back(st::msgMinWidth);
+		SetText(_phrases.back(), text);
+	}
+}
+
+void EmptyPainter::fillAboutSecretChat() {
+	const auto phrases = {
+		tr::lng_secret_chat_about1(tr::now),
+		tr::lng_secret_chat_about2(tr::now),
+		tr::lng_secret_chat_about3(tr::now),
+		tr::lng_secret_chat_about4(tr::now),
+	};
+	SetText(_header, tr::lng_secret_chat_about_header(tr::now));
+	for (const auto &text : phrases) {
+		_phrases.emplace_back(0);
 		SetText(_phrases.back(), text);
 	}
 }
@@ -1247,21 +1263,28 @@ void EmptyPainter::paint(
 			_header.maxWidth(),
 			_text.maxWidth() }) + padding.left() + padding.right());
 	const auto innerWidth = bubbleWidth - padding.left() - padding.right();
-	const auto textHeight = [&](const Ui::Text::String &text) {
+	const auto secret = _history->peer->isSecretChat();
+	const auto phraseWidth = secret
+		? std::max(1, innerWidth - st::historyGroupAboutBulletSkip)
+		: innerWidth;
+	const auto textHeight = [&](const Ui::Text::String &text, int available) {
 		return std::min(
-			text.countHeight(innerWidth),
+			text.countHeight(available),
 			kMaxTextLines * font->height);
+	};
+	const auto phraseHeight = [&](const Ui::Text::String &text) {
+		return textHeight(text, phraseWidth);
 	};
 	const auto iconHeight = _icon
 		? st::infoTopicCover.photo.size.height()
 		: 0;
 	const auto bubbleHeight = padding.top()
 		+ (_icon ? (iconHeight + st::historyGroupAboutHeaderSkip) : 0)
-		+ textHeight(_header)
+		+ textHeight(_header, innerWidth)
 		+ st::historyGroupAboutHeaderSkip
-		+ textHeight(_text)
+		+ textHeight(_text, innerWidth)
 		+ st::historyGroupAboutTextSkip
-		+ ranges::accumulate(_phrases, 0, ranges::plus(), textHeight)
+		+ ranges::accumulate(_phrases, 0, ranges::plus(), phraseHeight)
 		+ st::historyGroupAboutSkip * std::max(int(_phrases.size()) - 1, 0)
 		+ padding.bottom();
 	const auto bubbleLeft = (width - bubbleWidth) / 2;
@@ -1294,7 +1317,7 @@ void EmptyPainter::paint(
 		innerWidth,
 		kMaxTextLines,
 		style::al_top);
-	top += textHeight(_header) + st::historyGroupAboutHeaderSkip;
+	top += textHeight(_header, innerWidth) + st::historyGroupAboutHeaderSkip;
 
 	_text.drawElided(
 		p,
@@ -1303,25 +1326,32 @@ void EmptyPainter::paint(
 		innerWidth,
 		kMaxTextLines,
 		_topic ? style::al_top : style::al_topleft);
-	top += textHeight(_text) + st::historyGroupAboutTextSkip;
+	top += textHeight(_text, innerWidth) + st::historyGroupAboutTextSkip;
 
+	const auto phraseLeft = (secret && style::RightToLeft())
+		? width - left - innerWidth
+		: left + st::historyGroupAboutBulletSkip;
 	for (const auto &text : _phrases) {
 		p.setPen(st->msgServiceFg());
-		text.drawElided(
-			p,
-			left + st::historyGroupAboutBulletSkip,
-			top,
-			innerWidth,
-			kMaxTextLines);
+		text.drawElided(p, phraseLeft, top, phraseWidth, kMaxTextLines);
 
-		auto hq = PainterHighQualityEnabler(p);
-		p.setPen(Qt::NoPen);
-		p.drawEllipse(
-			left,
-			top + (font->height - st::mediaUnreadSize) / 2,
-			st::mediaUnreadSize,
-			st::mediaUnreadSize);
-		top += textHeight(text) + st::historyGroupAboutSkip;
+		if (secret) {
+			const auto &lock = st->historyFastTranscribeLock();
+			lock.paint(
+				p,
+				left,
+				top + (font->height - lock.height()) / 2,
+				width);
+		} else {
+			auto hq = PainterHighQualityEnabler(p);
+			p.setPen(Qt::NoPen);
+			p.drawEllipse(
+				left,
+				top + (font->height - st::mediaUnreadSize) / 2,
+				st::mediaUnreadSize,
+				st::mediaUnreadSize);
+		}
+		top += phraseHeight(text) + st::historyGroupAboutSkip;
 	}
 }
 

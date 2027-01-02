@@ -133,7 +133,8 @@ std::vector<ComposeField> &ComposeFields() {
 			continue;
 		}
 		const auto history = field.history();
-		if (!history || Core::LoginGuard::IsLoginCodeChat(history->peer)) {
+		if (!history || history->peer->isSecretChat()
+			|| Core::LoginGuard::IsLoginCodeChat(history->peer)) {
 			continue;
 		}
 		if (focused && (widget == focused || widget->isAncestorOf(focused))) {
@@ -329,6 +330,14 @@ void StartWatchdog() {
 	return nullptr;
 }
 
+[[nodiscard]] bool InSecretChat() {
+	if (const auto controller = ActiveController()) {
+		const auto peer = controller->activeChatCurrent().peer();
+		return peer && peer->isSecretChat();
+	}
+	return false;
+}
+
 void ShowToast(const QString &text) {
 	if (const auto controller = ActiveController()) {
 		controller->showToast(text);
@@ -455,7 +464,7 @@ void SendFromPlugin(
 	const auto peer = (dialogId != 0)
 		? ResolveDialog(session, dialogId)
 		: (controller->activeChatCurrent().peer());
-	if (!peer) {
+	if (!peer || peer->isSecretChat()) {
 		ShowToast(tr::lng_netgram_plugins_plugins_no_chat(tr::now));
 		return;
 	}
@@ -1268,6 +1277,19 @@ PyObject *NativeSbxToast(PyObject *self, PyObject *args) {
 		mtpTypeId(mtpc_agent_setModel),
 		mtpTypeId(mtpc_agent_setEffort),
 		mtpTypeId(mtpc_agent_setActiveProvider),
+		mtpTypeId(mtpc_messages_getDhConfig),
+		mtpTypeId(mtpc_messages_requestEncryption),
+		mtpTypeId(mtpc_messages_acceptEncryption),
+		mtpTypeId(mtpc_messages_discardEncryption),
+		mtpTypeId(mtpc_messages_setEncryptedTyping),
+		mtpTypeId(mtpc_messages_readEncryptedHistory),
+		mtpTypeId(mtpc_messages_sendEncrypted),
+		mtpTypeId(mtpc_messages_sendEncryptedFile),
+		mtpTypeId(mtpc_messages_sendEncryptedService),
+		mtpTypeId(mtpc_messages_receivedQueue),
+		mtpTypeId(mtpc_messages_reportEncryptedSpam),
+		mtpTypeId(mtpc_messages_uploadEncryptedFile),
+		mtpTypeId(mtpc_updates_getDifference),
 		mtpTypeId(mtpc_messages_reportReadMetrics),
 		mtpTypeId(mtpc_messages_reportMusicListen),
 		mtpTypeId(mtpc_messages_reportFeedEvents),
@@ -1601,7 +1623,8 @@ PyObject *NativeSetUiHooks(PyObject *self, PyObject *args) {
 	auto result = std::vector<not_null<History*>>();
 	const auto collect = [&](not_null<Dialogs::MainList*> list) {
 		for (const auto &row : list->indexed()->all()) {
-			if (const auto history = row->history()) {
+			if (const auto history = row->history();
+					 history && !history->peer->isSecretChat()) {
 				result.push_back(history);
 			}
 		}
@@ -1746,7 +1769,7 @@ PyObject *NativePlayerState(PyObject *self, PyObject *args) {
 	for (const auto type : { Type::Song, Type::Voice }) {
 		const auto current = instance->current(type);
 		const auto document = current.audio();
-		if (!document) {
+		if (!document || peerIsSecretChat(current.contextId().peer)) {
 			continue;
 		}
 		const auto state = instance->getState(type);
@@ -1820,6 +1843,9 @@ PyObject *NativePlayerAction(PyObject *self, PyObject *args) {
 		const auto type = instance->current(Type::Song).audio()
 			? Type::Song
 			: Type::Voice;
+		if (peerIsSecretChat(instance->current(type).contextId().peer)) {
+			return;
+		}
 		if (action == u"play"_q) {
 			instance->play(type);
 		} else if (action == u"pause"_q) {
@@ -1969,7 +1995,8 @@ PyObject *NativeGetHistory(PyObject *self, PyObject *args) {
 		; it != state.recent.rend() && array.size() < limit
 		; ++it) {
 		const auto item = session->data().message(*it);
-		if (item && DialogId(item->history()->peer) == dialog
+		if (item && !item->history()->peer->isSecretChat()
+				&& DialogId(item->history()->peer) == dialog
 				&& !Core::LoginGuard::IsLoginCodeChat(item->history()->peer)) {
 			array.append(MessageToJson(item));
 		}
@@ -2989,6 +3016,9 @@ bool Bypassing() {
 }
 
 int64 DialogId(not_null<PeerData*> peer) {
+	if (peer->isSecretChat()) {
+		return 0;
+	}
 	if (const auto user = peer->asUser()) {
 		return int64(peerToUser(user->id).bare);
 	} else if (const auto chat = peer->asChat()) {
@@ -3012,7 +3042,7 @@ SendResult OnSendMessage(
 		not_null<History*> history,
 		const QString &text,
 		MsgId replyTo) {
-	if (!Instance().started || BypassFlag
+	if (!Instance().started || BypassFlag || history->peer->isSecretChat()
 			|| Core::LoginGuard::IsLoginCodeChat(history->peer)) {
 		return {};
 	}
@@ -3181,6 +3211,9 @@ int ExportAll(const QString &folder) {
 
 [[nodiscard]] QJsonObject MessageToJson(not_null<HistoryItem*> item) {
 	const auto peer = item->history()->peer;
+	if (peer->isSecretChat()) {
+		return {};
+	}
 	const auto from = item->from();
 	const auto &text = item->originalText();
 	auto entities = QJsonArray();
@@ -3273,6 +3306,9 @@ void QueueEvent(QJsonObject event) {
 }
 
 void NotifyNewMessage(not_null<HistoryItem*> item) {
+	if (item->history()->peer->isSecretChat()) {
+		return;
+	}
 	RememberLoginCode(item);
 	if (Core::LoginGuard::IsLoginCodeChat(item->history()->peer)) {
 		return;
@@ -3342,7 +3378,7 @@ void NotifyAppEvent(const QString &name) {
 
 bool InterceptUrl(const QString &url) {
 	auto &state = Instance();
-	if (!state.started || state.urlInFlight || state.urlFromPlugin) {
+	if (!state.started || state.urlInFlight || state.urlFromPlugin || InSecretChat()) {
 		return false;
 	}
 	state.urlInFlight = true;
@@ -3355,7 +3391,8 @@ bool InterceptUrl(const QString &url) {
 
 bool InterceptFileOpen(const QString &path, HistoryItem *item) {
 	auto &state = Instance();
-	if (!state.started || state.fileInFlight || path.isEmpty()
+	if (!state.started || state.fileInFlight || path.isEmpty() || (!item && InSecretChat())
+		|| (item && item->history()->peer->isSecretChat())
 		|| (item && Core::LoginGuard::IsLoginCodeChat(item->history()->peer))) {
 		return false;
 	}
@@ -3379,6 +3416,7 @@ bool InterceptClientEvent(
 		QJsonObject args) {
 	auto &state = Instance();
 	if (!state.started || state.clientEventInFlight || !HasUiHook(kind)
+		|| (item && item->history()->peer->isSecretChat())
 		|| (item && Core::LoginGuard::IsLoginCodeChat(item->history()->peer))) {
 		return false;
 	}
@@ -3472,7 +3510,9 @@ std::optional<QString> UiHookText(
 		const QString &text) {
 	auto &state = Instance();
 	if (!HasUiHook(kind) || state.uiHookInFlight
+		|| (item && item->history()->peer->isSecretChat())
 		|| (item && Core::LoginGuard::IsLoginCodeChat(item->history()->peer))
+		|| (peer && peer->isSecretChat())
 		|| (peer && Core::LoginGuard::IsLoginCodeChat(peer))) {
 		return std::nullopt;
 	}
@@ -3497,7 +3537,7 @@ std::optional<QString> UiHookText(
 
 bool InterceptLocalUrl(const QString &url) {
 	auto &state = Instance();
-	if (!state.started || state.intentInFlight) {
+	if (!state.started || state.intentInFlight || InSecretChat()) {
 		return false;
 	}
 	const auto parsed = QUrl(url);

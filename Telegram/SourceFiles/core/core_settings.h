@@ -7,17 +7,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
-#include "core/core_settings_proxy.h"
 #include "base/const_string.h"
+#include "base/flags.h"
+#include "core/core_settings_proxy.h"
 #include "data/data_types.h"
 #include "mtproto/proxy/data.h"
 #include "media/media_common.h"
 #include "dialogs/ui/dialogs_quick_action.h"
+#include "emoji.h"
+#include "ui/chat/attach/attach_send_files_way.h"
 #include "ui/widgets/chat_filters_tabs_mode.h"
 #include "window/themes/window_themes_embedded.h"
-#include "ui/chat/attach/attach_send_files_way.h"
-#include "base/flags.h"
-#include "emoji.h"
 
 enum class RectPart;
 struct LanguageId;
@@ -495,6 +495,19 @@ public:
 	}
 	void setIpRevealWarning(bool warning) {
 		_ipRevealWarning = warning;
+	}
+	[[nodiscard]] bool secretMapPreviews() const {
+		return _secretMapPreviews.current();
+	}
+	[[nodiscard]] rpl::producer<bool> secretMapPreviewsValue() const {
+		return _secretMapPreviews.value();
+	}
+	void setSecretMapPreviews(bool enabled);
+	[[nodiscard]] bool secretChatsLinkPreviews() const {
+		return _secretChatsLinkPreviews;
+	}
+	void setSecretChatsLinkPreviews(bool enabled) {
+		_secretChatsLinkPreviews = enabled;
 	}
 	[[nodiscard]] bool loopAnimatedStickers() const {
 		return _loopAnimatedStickers;
@@ -1196,6 +1209,8 @@ private:
 	base::flat_map<QString, QString> _soundOverrides;
 	base::flat_set<QString> _noWarningExtensions;
 	bool _ipRevealWarning = true;
+	rpl::variable<bool> _secretMapPreviews = false;
+	bool _secretChatsLinkPreviews = true;
 	bool _loopAnimatedStickers = true;
 	rpl::variable<bool> _largeEmoji = true;
 	rpl::variable<bool> _replaceEmoji = true;

@@ -446,6 +446,7 @@ TabbedSelector::TabbedSelector(
 		createTabsSlider();
 	}
 	setWidgetToScrollArea();
+	setupKeyboard();
 
 	for (auto &tab : _tabs) {
 		const auto widget = tab.widget();
@@ -810,11 +811,12 @@ auto TabbedSelector::choosingStickerUpdated() const
 }
 
 rpl::producer<> TabbedSelector::cancelled() const {
-	return (_mode == Mode::UnicodeEmojiOnly)
+	auto existing = (_mode == Mode::UnicodeEmojiOnly)
 		? emoji()->escapes()
 		: hasGifsTab()
 		? gifs()->cancelRequests()
-		: nullptr;
+		: rpl::never<>();
+	return rpl::merge(std::move(existing), _keyboardCancelled.events());
 }
 
 rpl::producer<> TabbedSelector::checkForHide() const {
@@ -838,6 +840,9 @@ void TabbedSelector::updateTabsSliderGeometry() {
 		: width();
 	_tabsSlider->resizeToWidth(w);
 	_tabsSlider->moveToLeft(0, 0);
+	if (_tabHints && !_tabHints->isHidden()) {
+		showTabHints();
+	}
 }
 
 void TabbedSelector::resizeEvent(QResizeEvent *e) {
@@ -1118,6 +1123,7 @@ QRect TabbedSelector::floatPlayerAvailableRect() const {
 }
 
 void TabbedSelector::hideFinished() {
+	_focusAfterShown = false;
 	for (auto &tab : _tabs) {
 		tab.widget()->setAnimationActive(false);
 		tab.widget()->panelHideFinished();
@@ -1150,23 +1156,45 @@ void TabbedSelector::showStarted() {
 }
 
 void TabbedSelector::beforeHiding() {
+	prepareForHiding(false);
+}
+
+void TabbedSelector::prepareForHiding(bool keepFocus) {
+	if (keepFocus) {
+		setFocus();
+	}
 	if (!_scroll->isHidden()) {
-		currentTab()->widget()->setAnimationActive(false);
-		currentTab()->widget()->beforeHiding();
+		const auto inner = currentTab()->widget();
+		if (!keepFocus && hasFocus() && inner->searchField()) {
+			inner->searchField()->stealFocus();
+		}
+		inner->setAnimationActive(false);
+		inner->beforeHiding();
 		if (_beforeHidingCallback) {
 			_beforeHidingCallback(_currentTabType);
 		}
 	}
-	if (Ui::InFocusChain(this)) {
+	if (!keepFocus && Ui::InFocusChain(this)) {
 		window()->setFocus();
 	}
+}
+
+void TabbedSelector::finishKeyboardSlide() {
+	_a_slide.stop();
+	_slideAnimation.reset();
+	afterShown();
+	_slideFinished.fire({});
 }
 
 void TabbedSelector::afterShown() {
 	if (!_a_slide.animating()) {
 		showAll();
 		currentTab()->widget()->setAnimationActive(true);
+		const auto keyboard = base::take(_focusAfterShown);
 		currentTab()->widget()->afterShown();
+		if (keyboard) {
+			focusKeyboard();
+		}
 		if (_afterShownCallback) {
 			_afterShownCallback(_currentTabType);
 		}
@@ -1308,7 +1336,11 @@ void TabbedSelector::showAll() {
 }
 
 void TabbedSelector::hideForSliding() {
+	const auto hints = _tabHints && !_tabHints->isHidden();
 	hideChildren();
+	if (hints) {
+		_tabHints->show();
+	}
 	if (_topShadow) {
 		_topShadow->show();
 	}
@@ -1321,7 +1353,13 @@ void TabbedSelector::hideForSliding() {
 void TabbedSelector::handleScroll() {
 	auto scrollTop = _scroll->scrollTop();
 	auto scrollBottom = scrollTop + _scroll->height();
-	currentTab()->widget()->setVisibleTopBottom(scrollTop, scrollBottom);
+	const auto inner = currentTab()->widget();
+	const auto target = inner->keyboardTarget();
+	if (!target.isEmpty()
+		&& (target.bottom() < scrollTop || target.top() >= scrollBottom)) {
+		inner->clearSelection();
+	}
+	inner->setVisibleTopBottom(scrollTop, scrollBottom);
 }
 
 void TabbedSelector::setRoundRadius(int radius) {
@@ -1402,7 +1440,7 @@ void TabbedSelector::switchTab() {
 	currentTab()->widget()->setAnimationActive(false);
 	currentTab()->saveScrollTop();
 
-	beforeHiding();
+	prepareForHiding(_focusAfterShown);
 
 	auto wasCache = grabForAnimation();
 
@@ -1709,6 +1747,9 @@ void TabbedSelector::Inner::setMinimalHeight(
 }
 
 int TabbedSelector::Inner::resizeGetHeight(int newWidth) {
+	if (_keyboardSelection && newWidth != width()) {
+		clearSelection();
+	}
 	auto result = std::max(
 		countDesiredHeight(newWidth),
 		minimalHeight());

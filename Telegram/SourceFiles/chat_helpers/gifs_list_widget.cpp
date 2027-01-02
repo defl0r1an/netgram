@@ -12,7 +12,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/picker_animation_scheduler.h"
 #include "base/const_string.h"
 #include "boxes/stickers_box.h"
+#include "chat_helpers/gifs_list_widget_video.h"
 #include "chat_helpers/stickers_list_footer.h"
+#include "chat_helpers/tabbed_grid_navigation.h"
 #include "core/click_handler_types.h"
 #include "data/stickers/data_custom_emoji.h"
 #include "data/stickers/data_stickers.h"
@@ -26,7 +28,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_cursor_state.h"
 #include "inline_bots/inline_bot_result.h"
 #include "lang/lang_keys.h"
-#include "layout/layout_position.h"
 #include "main/main_session.h"
 #include "menu/menu_send.h" // SendMenu::FillSendMenu
 #include "mtproto/config/mtproto_config.h"
@@ -115,7 +116,7 @@ GifsListWidget::GifsListWidget(
 , _section(Section::Gifs)
 , _updateInlineItems([=] {
 	syncVisibleAnimations();
-	updateInlineItems();
+	scheduleRepaint();
 })
 , _mosaic(st::emojiPanWidth - st::inlineResultsLeft)
 , _previewTimer([=] { showPreview(); }) {
@@ -169,6 +170,7 @@ GifsListWidget::GifsListWidget(
 	sizeValue(
 	) | rpl::on_next([=](const QSize &s) {
 		_mosaic.setFullWidth(s.width());
+		updateVideoSurface();
 	}, lifetime());
 
 	_mosaic.setPadding(st::gifsPadding
@@ -277,6 +279,7 @@ void GifsListWidget::visibleTopBottomUpdated(
 	const auto top = getVisibleTop();
 	Inner::visibleTopBottomUpdated(visibleTop, visibleBottom);
 	syncVisibleAnimations();
+	updateVideoSurface();
 	if (top != getVisibleTop()) {
 		_lastScrolledAt = crl::now();
 		update();
@@ -292,7 +295,8 @@ void GifsListWidget::checkLoadMore() {
 }
 
 int GifsListWidget::countDesiredHeight(int newWidth) {
-	return _mosaic.countDesiredHeight(newWidth);
+	_contentHeight = _mosaic.countDesiredHeight(newWidth);
+	return _contentHeight;
 }
 
 GifsListWidget::~GifsListWidget() {
@@ -379,14 +383,54 @@ void GifsListWidget::inlineResultsDone(const MTPmessages_BotResults &result) {
 }
 
 void GifsListWidget::paintEvent(QPaintEvent *e) {
+	if (_video) {
+		if (_video->paused() != paused()) {
+			_video->widget()->update();
+		}
+		if (e->rect().bottom() >= _contentHeight) {
+			auto p = QPainter(this);
+			p.fillRect(
+				0,
+				_contentHeight,
+				width(),
+				height() - _contentHeight,
+				st().bg);
+		}
+		return;
+	}
 	auto p = QPainter(this);
-	auto clip = e->rect();
-	p.fillRect(clip, st().bg);
+	paintContents(p, e->rect());
+}
 
+void GifsListWidget::paintContents(QPainter &p, QRect clip) {
 	paintInlineItems(p, clip);
+	if (_keyboardSelection) {
+		const auto inset = st::lineWidth;
+		auto frame = keyboardRect();
+		frame.setHeight(st::inlineMediaHeight);
+		frame.adjust(inset, inset, -inset, -inset);
+		auto pen = QPen(st::windowActiveTextFg->c, 2 * inset);
+		pen.setJoinStyle(Qt::MiterJoin);
+		p.setPen(pen);
+		p.setBrush(Qt::NoBrush);
+		if (_onlyRemoteGifs) {
+			const auto radius = st::roundRadiusLarge - inset;
+			p.setRenderHint(QPainter::Antialiasing);
+			p.drawRoundedRect(frame, radius, radius);
+		} else {
+			p.drawRect(frame);
+		}
+	}
 }
 
 void GifsListWidget::paintInlineItems(QPainter &p, QRect clip) {
+	const auto videoLayer = _video
+		&& qFuzzyCompare(
+			p.deviceTransform().m11(),
+			p.device()->devicePixelRatioF());
+	if (!videoLayer) {
+		p.fillRect(clip, st().bg);
+	}
 	if (_mosaic.empty()) {
 		p.setFont(st::normalFont);
 		p.setPen(st::noContactsColor);
@@ -399,6 +443,7 @@ void GifsListWidget::paintInlineItems(QPainter &p, QRect clip) {
 	const auto gifPaused = paused();
 	using namespace InlineBots::Layout;
 	PaintContext context(crl::now(), false, gifPaused, false);
+	context.videoLayer = videoLayer;
 
 	auto paintItem = [&](not_null<const ItemBase*> item, QPoint point) {
 		p.translate(point.x(), point.y());
@@ -419,7 +464,32 @@ void GifsListWidget::paintInlineItems(QPainter &p, QRect clip) {
 	_mosaic.paint(std::move(paintItem), clip);
 }
 
+QRect GifsListWidget::moveKeyboardSelection(int key) {
+	if (!_keyboardSelection && _selected >= 0) {
+		clearSelection();
+	}
+	const auto next = MoveMosaicSelection(
+		_mosaic,
+		key,
+		_selected,
+		getVisibleTop(),
+		getVisibleBottom() - getVisibleTop(),
+		rtl());
+	if (next < 0) {
+		return {};
+	}
+	const auto rect = _mosaic.findRect(next);
+	_selected = next;
+	moveHighlight(rect);
+	return rect;
+}
+
+void GifsListWidget::activateKeyboardSelection() {
+	selectInlineResult(_selected, {});
+}
+
 void GifsListWidget::mousePressEvent(QMouseEvent *e) {
+	checkPointer(e);
 	if (e->button() != Qt::LeftButton) {
 		return;
 	}
@@ -620,19 +690,24 @@ void GifsListWidget::selectInlineResult(
 }
 
 void GifsListWidget::mouseMoveEvent(QMouseEvent *e) {
+	checkPointer(e);
 	_lastMousePos = e->globalPos();
 	updateSelected();
 }
 
 void GifsListWidget::leaveEventHook(QEvent *e) {
-	clearSelection();
+	if (!_keyboardSelection) {
+		clearSelection();
+	}
 	if (base::take(_refreshDelayed)) {
 		refreshSavedGifs();
 	}
 }
 
 void GifsListWidget::leaveToChildEvent(QEvent *e, QWidget *child) {
-	clearSelection();
+	if (!_keyboardSelection) {
+		clearSelection();
+	}
 	if (base::take(_refreshDelayed)) {
 		refreshSavedGifs();
 	}
@@ -644,6 +719,7 @@ void GifsListWidget::enterFromChildEvent(QEvent *e, QWidget *child) {
 }
 
 void GifsListWidget::clearSelection() {
+	clearHighlight();
 	if (_selected >= 0) {
 		ClickHandler::clearActive(_mosaic.itemAt(_selected));
 		setCursor(style::cur_default);
@@ -664,14 +740,8 @@ void GifsListWidget::processHideFinished() {
 	}
 }
 
-void GifsListWidget::processPanelHideFinished() {
-	clearHeavyData();
-	if (_footer) {
-		_footer->clearHeavyData();
-	}
-}
-
 void GifsListWidget::clearHeavyData() {
+	_video.reset();
 	// Preserve panel state through visibility toggles.
 	//clearInlineRows(false);
 	for (const auto &[document, layout] : _gifLayouts) {
@@ -714,11 +784,13 @@ void GifsListWidget::refreshSavedGifs() {
 }
 
 void GifsListWidget::clearInlineRows(bool resultsDeleted) {
+	clearHighlight();
 	if (resultsDeleted) {
 		_selected = _pressed = -1;
 	} else {
 		clearSelection();
 	}
+	_video.reset();
 	_mosaic.clearRows(resultsDeleted);
 }
 
@@ -815,6 +887,8 @@ int GifsListWidget::refreshInlineRows(const InlineCacheEntry *entry, bool result
 		return 0;
 	}
 
+	const auto selected = _keyboardSelection ? _selected : -1;
+	const auto keep = _mosaic.maybeItemAt(selected);
 	clearSelection();
 
 	_section = Section::Inlines;
@@ -841,6 +915,10 @@ int GifsListWidget::refreshInlineRows(const InlineCacheEntry *entry, bool result
 	syncVisibleAnimations();
 	repaintItems();
 
+	if (keep && _mosaic.maybeItemAt(selected) == keep) {
+		_selected = selected;
+		moveHighlight(_mosaic.findRect(selected));
+	}
 	_lastMousePos = QCursor::pos();
 	updateSelected();
 
@@ -855,6 +933,7 @@ int GifsListWidget::validateExistingInlineRows(const InlineResults &results) {
 	}, results.size());
 
 	if (_mosaic.empty()) {
+		_video.reset();
 		_inlineWithThumb = false;
 		for (int i = until; i < results.size(); ++i) {
 			if (results.at(i)->hasThumbDisplay()) {
@@ -1163,6 +1242,9 @@ void GifsListWidget::refreshRecent() {
 }
 
 void GifsListWidget::updateSelected() {
+	if (_keyboardSelection) {
+		return;
+	}
 	if (_pressed >= 0 && !_previewShown) {
 		return;
 	}
@@ -1219,21 +1301,34 @@ void GifsListWidget::showPreview() {
 }
 
 void GifsListWidget::updateInlineItems() {
-	const auto now = crl::now();
+	_repaintAll = true;
+	scheduleRepaint();
+}
 
-	const auto delay = std::max(
-		_lastScrolledAt + kMinAfterScrollDelay - now,
-		_lastUpdatedAt + kMinRepaintDelay - now);
+void GifsListWidget::scheduleRepaint() {
+	const auto now = crl::now();
+	const auto next = _lastUpdatedAt + kMinRepaintDelay;
+	const auto afterScroll = _lastScrolledAt + kMinAfterScrollDelay;
+	const auto delay = std::max(afterScroll, next) - now;
 	if (delay <= 0) {
-		repaintItems(now);
+		if (_video && !_repaintAll) {
+			_lastUpdatedAt = (now - next < kMinRepaintDelay) ? next : now;
+			_video->widget()->update();
+		} else {
+			repaintItems(now);
+		}
 	} else if (!_updateInlineItems.isActive()
 		|| _updateInlineItems.remainingTime() > kMinRepaintDelay) {
-		_updateInlineItems.callOnce(std::max(delay, kMinRepaintDelay));
+		_updateInlineItems.callOnce(_video
+			? delay
+			: std::max(delay, kMinRepaintDelay));
 	}
 }
 
 void GifsListWidget::repaintItems(crl::time now) {
 	_lastUpdatedAt = now ? now : crl::now();
+	_repaintAll = false;
+	updateVideoSurface();
 	update();
 }
 

@@ -253,7 +253,7 @@ void CollectHistories(
 		base::flat_set<not_null<History*>> &seen) {
 	for (const auto &row : list->indexed()->all()) {
 		const auto history = row->history();
-		if (history && seen.emplace(history).second) {
+		if (history && !history->peer->isSecretChat() && seen.emplace(history).second) {
 			result.push_back(history);
 		}
 	}

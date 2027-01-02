@@ -172,8 +172,6 @@ public:
 
 	void historyLoaded();
 
-	[[nodiscard]] bool preventsClose(Fn<void()> &&continueCallback) const;
-
 	// When resizing the widget with top edge moved up or down and we
 	// want to add this top movement to the scroll position, so inner
 	// content will not move.
@@ -214,6 +212,7 @@ public:
 
 	void updateControlsVisibility();
 	void updateControlsGeometry();
+	[[nodiscard]] QRect composeHorizontalRect() const;
 
 	History *history() const;
 	PeerData *peer() const;
@@ -364,6 +363,7 @@ public:
 
 protected:
 	void resizeEvent(QResizeEvent *e) override;
+	void wheelEvent(QWheelEvent *e) override;
 	void keyPressEvent(QKeyEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;

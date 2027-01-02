@@ -130,8 +130,6 @@ public:
 		return _peer;
 	}
 	Dialogs::RowDescriptor activeChat() const override;
-	bool preventsClose(Fn<void()> &&continueCallback) const override;
-	[[nodiscard]] bool preventsLock(Fn<void()> &&continueCallback) const;
 
 	bool hasTopBarShadow() const override {
 		return true;
@@ -277,6 +275,8 @@ public:
 	bool cornerButtonsHas(CornerButtonType type) override;
 
 private:
+	bool confirmDiscard(Fn<void()> callback) const override;
+
 	enum class Mode {
 		Sublist,
 		Replies,
@@ -291,6 +291,7 @@ private:
 	void activateChooseForReport();
 
 	void resizeEvent(QResizeEvent *e) override;
+	void wheelEvent(QWheelEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	[[nodiscard]] bool contentOverlapped(const QRect &globalRect) override;
@@ -649,6 +650,7 @@ private:
 	int _lastScrollTop = 0;
 	int _scrollTopDelta = 0;
 	int _composeControlsTop = 0;
+	int _composeControlsWidth = -1;
 	crl::time _lastUserScrolled = 0;
 
 	bool _choosingAttach = false;
