@@ -2342,10 +2342,6 @@ void DocumentData::setRemoteLocation(
 	}
 }
 
-int32 DocumentData::dcId() const {
-	return _dc;
-}
-
 uint64 DocumentData::accessHash() const {
 	return _access;
 }

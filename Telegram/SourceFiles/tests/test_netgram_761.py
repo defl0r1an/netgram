@@ -20,6 +20,17 @@ def before(text, guard, operation):
     assert text.index(guard) < text.index(operation), (guard, operation)
 
 
+def test_shared_declarations_are_unique_after_merge():
+    header = source("data/data_document.h")
+    document = source("data/data_document.cpp")
+    item = source("history/history_item.h")
+    assert header.count("int32 dcId() const;") == 1
+    assert document.count("int32 DocumentData::dcId() const {") == 1
+    assert item.count("void applyTTL(TimeId destroyAt);") == 1
+    assert "void applyTTL(const MTPDmessage &data);" in item
+    assert "void applyTTL(const MTPDmessageService &data);" in item
+
+
 def test_secret_messages_never_cross_plugin_bridge():
     bridge = source("netgram/plugins/plugins.cpp")
     for start, sink in [
