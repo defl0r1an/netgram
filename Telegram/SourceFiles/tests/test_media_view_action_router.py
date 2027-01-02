@@ -35,12 +35,8 @@ def test_action_router_api_exists():
     assert "ResolveAction(" in header
     assert "ExecuteAction(" in header
     assert "ActionContext context" in header
-    assert "enum class OpenRoute" in header
-    assert "ResolveOpenRoute(" in header
     assert "ResolveAction(ActionContext context)" in source
     assert "ExecuteAction(" in source
-    assert "ResolveOpenRoute(" in source
-    assert "OpenRoute::MediaView" in source
 
 
 def test_action_router_is_registered_in_build_list():
@@ -305,38 +301,21 @@ def test_retained_frames_pass_the_same_size_and_position_checks():
     assert "_syncTimePoint.trackTime = previousPosition" in select
 
 
-def test_video_message_open_routing_uses_shared_helper():
+def test_viewer_does_not_override_chat_clicks():
+    header = read("SourceFiles/media/view/media_view_action_router.h")
+    router = read("SourceFiles/media/view/media_view_action_router.cpp")
     source = read("SourceFiles/history/view/media/history_view_gif.cpp")
-    text_state = function_body(source, "TextState Gif::textState(")
-    play_animation = function_body(source, "void Gif::playAnimation(bool autoplay)")
-
-    assert "media/view/media_view_action_router.h" in source
-    assert "ResolveOpenRoute(_data)" in text_state
-    assert "OpenRoute::MediaView" in text_state
-    assert "} else if (_data->isVideoMessage()) {\n\t\t\tresult.link = _openl;" not in text_state
-    assert "ResolveOpenRoute(_data)" in play_animation
-    assert "OpenRoute::MediaView" in play_animation
-    assert "elementOpenDocument(" in play_animation
-    assert "if (_data->isVideoMessage() && !autoplay) {\n\t\treturn;" not in play_animation
-
-
-def main() -> None:
-    test_action_router_api_exists()
-    test_action_router_is_registered_in_build_list()
-    test_ctrl_arrow_resolves_to_frame_step()
-    test_router_owns_chapter_and_legacy_frame_step_keys()
-    test_overlay_delegates_media_keys_before_story_fallback()
-    test_overlay_handle_keypress_no_longer_duplicates_router_actions()
-    test_story_media_actions_keep_story_pause_state()
-    test_frame_step_uses_decoded_frame_seek_policy()
-    test_slider_seek_finished_snaps_to_nearest_decoded_frame()
-    test_streaming_initial_seek_can_choose_previous_or_nearest_frame()
-    test_frame_step_queue_waits_for_ready_and_cancels_on_restart()
-    test_retained_frames_pass_the_same_size_and_position_checks()
-    test_exact_frame_seek_is_buffer_gated()
-    test_frame_step_shows_every_real_frame()
-    test_video_message_open_routing_uses_shared_helper()
+    assert "OpenRoute" not in header + router + source
+    assert "media/view/media_view_action_router.h" not in source
+    animation = function_body(source, "void Gif::playAnimation(bool autoplay)")
+    guard = function_body(animation, "if (_data->isVideoMessage() && !autoplay)")
+    assert guard.strip() == "return;"
+    assert animation.index("isVideoMessage()") < animation.index("elementOpenDocument(")
+    assert "!autoplay && _data->isVideoFile()" in animation
+    assert "createStreamedPlayer();" in animation
 
 
 if __name__ == "__main__":
-    main()
+    for name, value in list(globals().items()):
+        if name.startswith("test_") and callable(value):
+            value()

@@ -132,51 +132,43 @@ def test_overlay_key_press_keeps_ctrl_modifier_available():
     assert "} else if (ctrl) {" in key_press
 
 
-def test_video_message_content_click_opens_media_viewer():
+def test_round_video_click_uses_inline_playback_and_seeking():
     source = read("SourceFiles/history/view/media/history_view_gif.cpp")
-    text_state = function_body(source, "TextState Gif::textState(")
-    play_animation = function_body(source, "void Gif::playAnimation(bool autoplay)")
-    pressed = function_body(
-        source,
-        "void Gif::clickHandlerPressedChanged(")
-
-    assert "::Media::View::ResolveOpenRoute(_data)" in text_state
-    assert "::Media::View::OpenRoute::MediaView" in text_state
-    assert "::Media::View::ResolveOpenRoute(_data)" in play_animation
-    assert "::Media::View::OpenRoute::MediaView" in play_animation
-    assert "result.link = _openl;" in text_state
-    route = text_state[text_state.index("::Media::View::ResolveOpenRoute(_data)"):]
-    assert route.index("result.link = _openl;") < route.index("result.link = _seekl;")
-    # A click on a separate seek handle may still toggle playback. The
-    # viewer link itself must never fall back to the voice player.
+    state = function_body(source, "TextState Gif::textState(")
+    hit = function_body(state, "if (rect.contains(point))")
+    assert "ttlRoundDownload()" in hit and "_spoiler->link" in hit
+    assert "result.link = _openl;" not in hit
+    assert " ".join(hit.split()).endswith(
+        "else if (_seekl && isRoundSeekable()) { _seekStatePoint = point; "
+        "result.link = _seekl; } else { result.link = currentVideoLink(true); }")
+    links = " ".join(function_body(source, "ClickHandlerPtr Gif::currentVideoLink(").split())
+    assert "case Action::Open: case Action::Streaming: return _openl;" in links
+    assert "case Action::Download: return _savel;" in links
+    assert "case Action::Cancel: return _cancell;" in links
+    pressed = function_body(source, "void Gif::clickHandlerPressedChanged(")
     handle = function_body(pressed, "if (_seekl && handler == _seekl)")
     assert "playPauseCancelClicked" not in pressed.replace(handle, "")
-    assert "AudioMsgId::Type::Voice" in handle
-    assert "finishSeeking(" in handle
+    assert "playPauseCancelClicked(" in handle and "finishSeeking(" in handle
+    assert "startRoundSeeking();" in handle and "AudioMsgId::Type::Voice" in handle
 
+
+def test_round_video_open_delegates_once_to_document_resolver():
+    source = read("SourceFiles/history/view/media/history_view_gif.cpp")
+    hook = function_body(source, "setDocumentLinks(_data, realParent, [=]")
+    assert "_data->createMediaView()->canBePlayed()" in hook
+    assert "_data->isAnimation()" in hook and "!canPlayInline()" in hook
+    assert (
+        "|| _data->isVideoMessage() || !canPlayInline()) { return false; }"
+        in " ".join(hook.split()))
+    assert hook.index("return false;") < hook.index("playAnimation(false);")
+    assert "InterceptClientEvent(" not in hook and "playPause" not in hook
     links = read("SourceFiles/history/view/media/history_view_file.cpp")
     open_link = function_body(links, "const auto makeOpenLink =")
     assert "if (!openHook || !openHook())" in open_link
     assert "elementOpenDocument(document, id)" in open_link
-    hook = function_body(source, "setDocumentLinks(_data, realParent, [=]")
-    ordinary = function_body(hook, "if (_data->isVideoMessage())")
-    assert "_data->createMediaView()->canBePlayed()" in hook
-    assert "attached->document() != _data.get()" in ordinary
-    assert "attached->ttlSeconds()" in ordinary
-    assert "_realParent->isE2ECloudDecrypted()" in ordinary
-    assert "!_realParent->allowsMediaDownloadControls()" in ordinary
-    assert "_data->forbidsFileSave()" in ordinary
-    assert ordinary.index("return false;") < ordinary.index("InterceptClientEvent(")
-    assert 'u"play_message"_q' in ordinary
-    assert ordinary.index("InterceptClientEvent(") < ordinary.index("return true;")
-    assert "playAnimation(false); return true;" in " ".join(hook.split())
-    assert "playPause" not in hook
-
-    animation = " ".join(play_animation.split())
-    viewer = animation[:animation.index("} else if")]
-    assert "OpenRoute::MediaView && !autoplay" in viewer
-    assert "elementOpenDocument( _data, _parent->data()->fullId(), true)" in viewer
-    assert "playPause" not in viewer
+    assert "protectedDocument ? makePreviewLink() : makeOpenLink()" in links
+    delegate_api = read("SourceFiles/history/view/history_view_element.h")
+    assert "bool showInMediaView = false" in delegate_api
     inner = read("SourceFiles/history/history_inner_widget.cpp")
     delegate = function_body(inner, "void HistoryInner::elementOpenDocument(")
     assert "openDocument( document, showInMediaView," in " ".join(delegate.split())
@@ -201,20 +193,13 @@ def test_ttl_and_voice_playback_keep_the_document_resolver():
     playable = function_body(resolver, "else if (media->canBePlayed())")
     assert "document->isVoiceMessage()" in playable
     assert "document->isVideoMessage()" in playable
+    assert playable.count("InterceptClientEvent(") == 1 and 'u"play_message"_q' in playable
     assert playable.index("InterceptClientEvent(") < playable.index("->playPause(")
     assert "item->media()->ttlSeconds()" in playable
     assert "ShowTTLMediaLayerWidget(controller, item)" in playable
 
 
-def main() -> None:
-    test_story_streaming_is_seekable_and_has_controls()
-    test_story_slider_exposes_seek_callbacks()
-    test_story_slider_uses_the_same_buffered_seek_as_video()
-    test_story_content_click_toggles_pause_on_release()
-    test_overlay_key_press_keeps_ctrl_modifier_available()
-    test_video_message_content_click_opens_media_viewer()
-    test_ttl_and_voice_playback_keep_the_document_resolver()
-
-
 if __name__ == "__main__":
-    main()
+    for name, value in list(globals().items()):
+        if name.startswith("test_") and callable(value):
+            value()

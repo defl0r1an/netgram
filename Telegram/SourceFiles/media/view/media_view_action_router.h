@@ -14,8 +14,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <optional>
 
-class DocumentData;
-
 namespace Media::View {
 
 enum class Action {
@@ -27,11 +25,6 @@ enum class Action {
 	StepFrame,
 	JumpChapter,
 	ToggleFullscreen,
-};
-
-enum class OpenRoute {
-	None,
-	MediaView,
 };
 
 struct ActionContext {
@@ -68,8 +61,5 @@ struct ActionHandlers {
 [[nodiscard]] bool ExecuteAction(
 	const ActionRequest &request,
 	const ActionHandlers &handlers);
-
-[[nodiscard]] OpenRoute ResolveOpenRoute(
-	not_null<DocumentData*> document);
 
 } // namespace Media::View

@@ -7,8 +7,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "media/view/media_view_action_router.h"
 
-#include "data/data_document.h"
-
 namespace Media::View {
 namespace {
 
@@ -142,12 +140,6 @@ bool ExecuteAction(
 		return false;
 	}
 	Unexpected("Action in Media::View::ExecuteAction.");
-}
-
-OpenRoute ResolveOpenRoute(not_null<DocumentData*> document) {
-	return document->isVideoMessage()
-		? OpenRoute::MediaView
-		: OpenRoute::None;
 }
 
 } // namespace Media::View
